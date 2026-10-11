@@ -38,6 +38,7 @@ type ExportKind =
   | "pdf"
   | "xdts"
   | "storyboard"
+  | "storyboardSheet"
   | "srt"
   | "voicevox"
   | "wav"
@@ -114,6 +115,7 @@ type SpreadsheetSheet = {
   name: string;
   rows: SpreadsheetCell[][];
   widths: number[];
+  rowHeights?: number[];
 };
 const xmlEscape = (value: string) =>
   value
@@ -133,7 +135,7 @@ const spreadsheetColumn = (index: number) => {
   }
   return label;
 };
-const worksheetXml = (rows: SpreadsheetCell[][], widths: number[]) => {
+const worksheetXml = (rows: SpreadsheetCell[][], widths: number[], rowHeights?: number[]) => {
   const rowCount = Math.max(1, rows.length),
     columnCount = Math.max(1, rows[0]?.length ?? widths.length),
     lastCell = `${spreadsheetColumn(columnCount - 1)}${rowCount}`,
@@ -154,13 +156,14 @@ const worksheetXml = (rows: SpreadsheetCell[][], widths: number[]) => {
               : `<c r="${reference}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(value)}</t></is></c>`;
           })
           .join("");
-        return `<row r="${rowIndex + 1}"${rowIndex ? ' ht="30" customHeight="1"' : ' ht="24" customHeight="1"'}>${cells}</row>`;
+        const height = rowHeights?.[rowIndex] ?? (rowIndex ? 30 : 24);
+        return `<row r="${rowIndex + 1}" ht="${height}" customHeight="1">${cells}</row>`;
       })
       .join("");
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:${lastCell}"/><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="18"/><cols>${columns}</cols><sheetData>${body}</sheetData><autoFilter ref="A1:${lastCell}"/><pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.2" footer="0.2"/></worksheet>`;
 };
-const createSpreadsheetWorkbook = async (sheets: SpreadsheetSheet[]) => {
+const createSpreadsheetWorkbook = async (sheets: SpreadsheetSheet[], fontSize = 10) => {
   const zip = new JSZip(),
     sheetOverrides = sheets
       .map(
@@ -211,9 +214,13 @@ const createSpreadsheetWorkbook = async (sheets: SpreadsheetSheet[]) => {
   sheets.forEach((sheet, index) =>
     zip.file(
       `xl/worksheets/sheet${index + 1}.xml`,
-      worksheetXml(sheet.rows, sheet.widths),
+      worksheetXml(sheet.rows, sheet.widths, sheet.rowHeights),
     ),
   );
+  if (fontSize !== 10) {
+    const styles = await zip.file("xl/styles.xml")!.async("string");
+    zip.file("xl/styles.xml", styles.replaceAll('<sz val="10"/>', `<sz val="${fontSize}"/>`));
+  }
   return zip.generateAsync({
     type: "blob",
     mimeType:
@@ -508,6 +515,11 @@ export default function Home() {
     [movieDialogueBold, setMovieDialogueBold] = useState(false),
     [includeAction, setIncludeAction] = useState(false),
     [gridCount, setGridCount] = useState(6),
+    [storyBlockWidth, setStoryBlockWidth] = useState(420),
+    [storyBlockHeight, setStoryBlockHeight] = useState(420),
+    [storyFontSize, setStoryFontSize] = useState(30),
+    [storyShowCut, setStoryShowCut] = useState(true),
+    [storyShowDuration, setStoryShowDuration] = useState(true),
     [split, setSplit] = useState(50),
     [speakerColors, setSpeakerColors] = useState<Record<string, string>>({}),
     [importSettingsOpen, setImportSettingsOpen] = useState(false),
@@ -1005,6 +1017,49 @@ export default function Home() {
       await createSpreadsheetWorkbook(sheets),
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     );
+  };
+  const storyboardDialogue = (start: number, end: number) => {
+    let previousSpeaker = "";
+    return dialogueLines.slice(start, end).map((line) => {
+      const parsed = parseDialogue(line);
+      if (!parsed) return line;
+      const prefix = parsed.speaker === previousSpeaker ? "" : `[${parsed.speaker}]\n`;
+      previousSpeaker = parsed.speaker;
+      return `${prefix}${parsed.body}`;
+    }).join("\n").trim();
+  };
+  const exportStoryboardSheet = async (name: string) => {
+    const headers = [
+      ...(storyShowCut ? ["Cut"] : []), "画像用空欄",
+      ...(includeAction ? ["ト書き"] : []), "セリフ",
+      ...(storyShowDuration ? ["尺（24fps）"] : []), "備考",
+    ];
+    const rows: SpreadsheetCell[][] = [headers];
+    const rowHeights = [Math.max(24, storyFontSize * 1.2)];
+    for (const section of sections) {
+      const actionText = actionLines.slice(section.start, section.end).join("\n").trim();
+      const dialogueText = storyboardDialogue(section.start, section.end);
+      rows.push([
+        ...(storyShowCut ? [section.name] : []), "",
+        ...(includeAction ? [actionText] : []), dialogueText,
+        ...(storyShowDuration ? [plus(section.frames)] : []), "",
+      ]);
+      // Excel row heights are in points and are limited to 409 points.
+      const charsPerLine = Math.max(1, Math.floor((storyBlockWidth - 36) / storyFontSize));
+      const textLines = (text: string) => text.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(Array.from(line).length / charsPerLine)), 0);
+      rowHeights.push(Math.min(409, Math.max(storyBlockHeight * 0.75, Math.max(textLines(dialogueText), includeAction ? textLines(actionText) : 0) * storyFontSize * 1.55 * 0.75 + 27)));
+    }
+    if (spreadsheetFormat === "csv") {
+      download(`${name}_storyboard.csv`, "\ufeff" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n"), "text/csv;charset=utf-8");
+      return;
+    }
+    const textWidth = Math.min(100, Math.max(12, (storyBlockWidth - 5) / 7));
+    const widths = [
+      ...(storyShowCut ? [Math.max(12, storyFontSize * 5 / 7)] : []), textWidth,
+      ...(includeAction ? [textWidth] : []), textWidth,
+      ...(storyShowDuration ? [Math.max(14, storyFontSize * 9 / 7)] : []), 24,
+    ];
+    download(`${name}_storyboard.xlsx`, await createSpreadsheetWorkbook([{ name: "コンテ", rows, widths, rowHeights }], storyFontSize * 0.75), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   };
   const exportBlenderCameraInfo = async (name: string) => {
     const outerDividers =
@@ -2415,11 +2470,12 @@ export default function Home() {
     try {
       const base = safe(exportName),
         zip = new JSZip(),
-        square = 420,
+        blockW = storyBlockWidth,
+        blockH = storyBlockHeight,
         margin = 90,
         header = 80,
-        pageW = margin * 2 + square * (includeAction ? 2 : 1),
-        pageH = header + square * gridCount + 50;
+        pageW = margin * 2 + blockW * (includeAction ? 2 : 1),
+        pageH = header + blockH * gridCount + 50;
       let pageNo = 1,
         used = 0,
         canvas = document.createElement("canvas"),
@@ -2437,77 +2493,65 @@ export default function Home() {
         ctx.strokeStyle = "#777";
         for (let n = 0; n < gridCount; n++) {
           if (includeAction)
-            ctx.strokeRect(margin, header + n * square, square, square);
+            ctx.strokeRect(margin, header + n * blockH, blockW, blockH);
           ctx.strokeRect(
-            margin + (includeAction ? square : 0),
-            header + n * square,
-            square,
-            square,
+            margin + (includeAction ? blockW : 0),
+            header + n * blockH,
+            blockW,
+            blockH,
           );
         }
         used = 0;
       };
       startPage();
-      for (const s of sections) {
-        const blocks = Math.max(1, Math.ceil(Math.max(1, s.frames) / 72));
-        if (used + blocks > gridCount) {
+      const finishPage = async () => {
           zip.file(
             `${base}_${String(pageNo++).padStart(2, "0")}.png`,
-            await new Promise<Blob>((r) =>
-              canvas.toBlob((b) => r(b!), "image/png"),
+            await new Promise<Blob>((resolve, reject) =>
+              canvas.toBlob((b) => b ? resolve(b) : reject(new Error("コンテ画像を生成できませんでした。")), "image/png"),
             ),
           );
+      };
+      for (const s of sections) {
+        ctx.font = `${storyFontSize}px "Yu Gothic UI",sans-serif`;
+        const actionText = includeAction ? boxLines(ctx, actionLines.slice(s.start, s.end).join("\n").trim(), blockW - 36) : [];
+        const dialogueText = boxLines(ctx, storyboardDialogue(s.start, s.end), blockW - 36);
+        const lineHeight = Math.ceil(storyFontSize * 1.55);
+        const linesPerBlock = Math.max(1, Math.floor((blockH - 36) / lineHeight));
+        const blocks = Math.max(1, Math.ceil(Math.max(1, s.frames) / 72), Math.ceil(Math.max(actionText.length, dialogueText.length) / linesPerBlock));
+        if (used > 0 && used + blocks > gridCount) {
+          await finishPage();
           startPage();
         }
-        const top = header + used * square,
-          h = Math.min(blocks, gridCount - used) * square,
-          dx = margin + (includeAction ? square : 0);
+        let remaining = blocks, actionOffset = 0, dialogueOffset = 0;
+        while (remaining > 0) {
+        const chunkBlocks = Math.min(remaining, gridCount - used),
+          top = header + used * blockH,
+          h = chunkBlocks * blockH,
+          dx = margin + (includeAction ? blockW : 0),
+          capacity = Math.max(1, Math.floor((h - 36) / lineHeight));
         ctx.fillStyle = "#111";
         ctx.font = 'bold 24px "Yu Gothic UI"';
-        ctx.fillText(s.name, 12, top + 32);
+        if (storyShowCut) ctx.fillText(s.name, 12, top + 32, margin - 24);
         ctx.font = '18px "Yu Gothic UI"';
-        ctx.fillText(plus(s.frames), dx + square + 12, top + h - 10);
-        if (includeAction)
-          drawBoxText(
-            ctx,
-            actionLines.slice(s.start, s.end).filter(Boolean).join("\n"),
-            margin + 18,
-            top + 18,
-            square - 36,
-            h - 36,
-            30,
-            "#444",
-          );
-        let previousSpeaker = "";
-        const dtext = dialogueLines
-          .slice(s.start, s.end)
-          .map(parseDialogue)
-          .filter(Boolean)
-          .map((p) => {
-            const name =
-              p!.speaker === previousSpeaker ? "" : `[${p!.speaker}]\n`;
-            previousSpeaker = p!.speaker;
-            return `${name}${p!.body}`;
-          })
-          .join("\n");
-        drawBoxText(
-          ctx,
-          dtext,
-          dx + 18,
-          top + 18,
-          square - 36,
-          h - 36,
-          30,
-          "#111",
-        );
-        used += blocks;
+        if (storyShowDuration && remaining === chunkBlocks) ctx.fillText(plus(s.frames), dx + blockW + 12, top + h - 10, margin - 24);
+        ctx.font = `${storyFontSize}px "Yu Gothic UI",sans-serif`;
+        ctx.textBaseline = "top";
+        if (includeAction) {
+          ctx.fillStyle = "#444";
+          actionText.slice(actionOffset, actionOffset + capacity).forEach((line, i) => ctx.fillText(line, margin + 18, top + 18 + i * lineHeight));
+        }
+        ctx.fillStyle = "#111";
+        dialogueText.slice(dialogueOffset, dialogueOffset + capacity).forEach((line, i) => ctx.fillText(line, dx + 18, top + 18 + i * lineHeight));
+        ctx.textBaseline = "alphabetic";
+        actionOffset += capacity;
+        dialogueOffset += capacity;
+        used += chunkBlocks;
+        remaining -= chunkBlocks;
+        if (remaining > 0) { await finishPage(); startPage(); }
+        }
       }
-      zip.file(
-        `${base}_${String(pageNo).padStart(2, "0")}.png`,
-        await new Promise<Blob>((r) =>
-          canvas.toBlob((b) => r(b!), "image/png"),
-        ),
-      );
+      await finishPage();
       download(
         `${base}_storyboard.zip`,
         await zip.generateAsync({ type: "blob" }),
@@ -3284,7 +3328,7 @@ export default function Home() {
         ? "storyboard_project"
         : kind === "xdts"
           ? "xdts_export"
-          : kind === "storyboard"
+          : kind === "storyboard" || kind === "storyboardSheet"
             ? "storyboard"
             : kind === "blender"
               ? "camera_info"
@@ -3312,6 +3356,7 @@ export default function Home() {
     else if (exportKind === "pdf") await exportPdf();
     else if (exportKind === "xdts") await exportXdtsNamed();
     else if (exportKind === "storyboard") await exportStoryboard();
+    else if (exportKind === "storyboardSheet") await exportStoryboardSheet(name);
     else if (exportKind === "srt") download(`${name}.srt`, srt());
     else if (exportKind === "voicevox")
       download(`${name}.csv`, "\ufeff" + voicevox(), "text/csv;charset=utf-8");
@@ -3428,6 +3473,9 @@ export default function Home() {
               </button>
               <button onClick={() => openExport("storyboard")}>
                 コンテ用画像（ZIP）
+              </button>
+              <button onClick={() => openExport("storyboardSheet")}>
+                コンテ用スプレッドシート（XLSX / CSV）
               </button>
               <button onClick={() => openExport("srt")}>
                 DaVinci Resolve字幕（SRT）
@@ -4101,6 +4149,8 @@ export default function Home() {
                 ? "XDTS＋セリフボールド"
                 : exportKind === "storyboard"
                   ? "コンテ用画像"
+                  : exportKind === "storyboardSheet"
+                    ? "コンテ用スプレッドシート"
                   : exportKind === "wav"
                     ? "VOICEVOX音声（WAV）"
                     : exportKind === "movie"
@@ -4287,35 +4337,69 @@ export default function Home() {
                 ))}
               </div>
             )}
-            {exportKind === "storyboard" && (
+            {(exportKind === "storyboard" || exportKind === "storyboardSheet") && (
               <div className="story-settings">
+                {exportKind === "storyboardSheet" && (
+                  <label>ファイル形式
+                    <select value={spreadsheetFormat} onChange={(e) => setSpreadsheetFormat(e.target.value as "xlsx" | "csv")}>
+                      <option value="xlsx">XLSX（画像用空欄付きコンテ表）</option>
+                      <option value="csv">CSV（コンテ表のデータ）</option>
+                    </select>
+                  </label>
+                )}
+                <div className="story-size-settings">
+                  <label>1ブロックの横幅（px）
+                    <input type="number" min="100" max="1200" value={storyBlockWidth} onChange={(e) => setStoryBlockWidth(Math.max(100, Math.min(1200, Math.round(+e.target.value))))} />
+                  </label>
+                  <label>1ブロックの高さ（px）
+                    <input type="number" min="100" max="1200" value={storyBlockHeight} onChange={(e) => setStoryBlockHeight(Math.max(100, Math.min(1200, Math.round(+e.target.value))))} />
+                  </label>
+                </div>
+                <label>文字サイズ（px）
+                  <input type="number" min="12" max="64" value={storyFontSize} onChange={(e) => setStoryFontSize(Math.max(12, Math.min(64, Math.round(+e.target.value))))} />
+                </label>
+                <label className="check">
+                  <input type="checkbox" checked={storyShowCut} onChange={(e) => setStoryShowCut(e.target.checked)} />
+                  カットナンバーを表示
+                </label>
+                <label className="check">
+                  <input type="checkbox" checked={storyShowDuration} onChange={(e) => setStoryShowDuration(e.target.checked)} />
+                  尺を表示
+                </label>
                 <label className="check">
                   <input
                     type="checkbox"
                     checked={includeAction}
                     onChange={(e) => setIncludeAction(e.target.checked)}
                   />
-                  ト書きあり
+                  ト書きを表示
                 </label>
-                <label>
-                  1画像のマス目数
+                {exportKind === "storyboard" && <label>
+                  1画像のブロック数（縦方向）
                   <input
                     type="number"
                     min="1"
-                    max="100"
+                    max="20"
                     value={gridCount}
                     onChange={(e) =>
-                      setGridCount(Math.max(1, Math.min(100, +e.target.value)))
+                      setGridCount(Math.max(1, Math.min(20, Math.round(+e.target.value))))
                     }
                   />
-                </label>
+                </label>}
+                <p className="setting-help">
+                  {exportKind === "storyboard"
+                    ? `1画像：${180 + storyBlockWidth * (includeAction ? 2 : 1)} × ${130 + storyBlockHeight * gridCount}px。ト書きはセリフの左に配置します。長いカットは複数ブロック・画像に続けて配置します。`
+                    : "1カット1行で、画像を貼る空欄とセリフ・備考を用意します。XLSXはブロックサイズを列幅・行高へ、文字サイズをポイントへ換算します（行高はExcelの上限409ptまで）。CSVはレイアウト・文字サイズを保持しません。"}
+                </p>
+                {exportKind === "storyboard" && storyBlockHeight < Math.ceil(storyFontSize * 1.55) + 36 && <p className="setting-help">文字が入るように、ブロックの高さを{Math.ceil(storyFontSize * 1.55) + 36}px以上にしてください。</p>}
+                {exportKind === "storyboard" && (180 + storyBlockWidth * (includeAction ? 2 : 1)) * (130 + storyBlockHeight * gridCount) > 32000000 && <p className="setting-help">画像が大きすぎます。ブロックサイズかブロック数を減らしてください。</p>}
               </div>
             )}
             <div className="dialog-actions">
               <button onClick={() => setExportKind(null)}>キャンセル</button>
               <button
                 className="confirm"
-                disabled={!exportName.trim()}
+                disabled={!exportName.trim() || (exportKind === "storyboard" && (storyBlockHeight < Math.ceil(storyFontSize * 1.55) + 36 || (180 + storyBlockWidth * (includeAction ? 2 : 1)) * (130 + storyBlockHeight * gridCount) > 32000000))}
                 onClick={runExport}
               >
                 書き出す

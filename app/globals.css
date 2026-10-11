@@ -71,6 +71,18 @@
 .story-settings .check input {
   width: auto;
 }
+.story-size-settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.story-size-settings label {
+  display: grid;
+  gap: 7px;
+  color: #555;
+  font-size: 12px;
+}
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
@@ -88,6 +100,10 @@
   background: #173f52;
   color: #fff;
   border-color: #173f52;
+}
+.dialog-actions .confirm:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .final-duration {
   display: block;
