@@ -1,0 +1,44 @@
+.storyboard-mode { display:flex; flex:1; flex-direction:column; min-height:0; color:#243747; background:#e8edf0; outline:none; }
+.board-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:7px; padding:10px 16px; background:#f7f9fa; border-bottom:1px solid #cbd5db; }
+.board-toolbar button { padding:7px 11px; border:1px solid #c3cfd7; border-radius:5px; background:#fff; color:#263d4c; font-size:12px; cursor:pointer; white-space:nowrap; }
+.board-toolbar button:hover:not(:disabled) { border-color:#247b8d; background:#ebf7f8; }
+.board-toolbar button:disabled { opacity:.4; cursor:default; }
+.board-selection { display:flex; flex-direction:column; gap:2px; min-width:140px; margin-right:10px; }
+.board-selection b { font-size:13px; }
+.board-selection span { font-size:11px; color:#657b89; }
+.board-cut-duration { display:flex; align-items:center; gap:7px; font-size:12px; color:#4c6573; }
+.board-cut-duration input { width:86px; padding:6px 8px; border:1px solid #bbcbd5; border-radius:4px; background:white; font:13px ui-monospace,monospace; color:#203e50; }
+.board-cut-duration input:disabled { opacity:.4; }
+.board-duration-summary { min-width:45px; font:12px ui-monospace,monospace; color:#507b8c; }
+.board-toolbar-divider { height:24px; margin:0 4px; border-left:1px solid #ced8df; }
+.board-total { margin-left:auto; font-size:12px; color:#607583; white-space:nowrap; }
+.board-help { margin:9px 16px 0; color:#5b6e7b; font-size:12px; line-height:1.5; }
+.board-live-message { min-height:20px; padding:2px 16px; font-size:12px; color:#0d6a76; }
+.board-paper-scroll { flex:1; min-height:0; overflow:auto; padding:12px 22px 32px; }
+.board-paper { min-width:600px; margin:0; table-layout:fixed; border-collapse:collapse; background:#fff; box-shadow:0 3px 15px #21354714; color:#1a242b; }
+.board-paper th { position:sticky; top:-12px; z-index:2; height:38px; padding:7px 5px; border:1px solid #aebac1; background:#e6edf1; font-size:12px; font-weight:600; cursor:grab; user-select:none; }
+.board-paper th:active { cursor:grabbing; }
+.board-paper th.board-column-dragging { opacity:.45; }
+.board-tab-grip { margin-right:5px; color:#80919d; }
+.board-column-actions { display:inline-flex; gap:2px; margin-left:4px; vertical-align:middle; }
+.board-column-actions button { width:16px; height:19px; padding:0; border:0; border-radius:3px; background:transparent; color:#567180; line-height:16px; font-size:17px; cursor:pointer; }
+.board-column-actions button:hover:not(:disabled) { background:#c7d8e2; }
+.board-column-actions button:disabled { opacity:.2; cursor:default; }
+.board-paper tr { outline:none; }
+.board-paper td.board-canvas-cell { position:relative; padding:0; border:0; vertical-align:top; }
+.board-row-canvas { display:block; width:100%; height:auto; pointer-events:none; }
+.board-row-selected > .board-canvas-cell::after { position:absolute; content:''; inset:0; border:2px solid #29899a; pointer-events:none; }
+.board-duration-edit { position:absolute; top:0; bottom:0; padding:0 10px 0 0; border:0; background:transparent; color:#218193; font-size:16px; text-align:right; opacity:0; cursor:text; }
+.board-duration-edit:hover,.board-duration-edit:focus-visible { opacity:1; background:#2784990a; outline:2px solid #29899a; outline-offset:-2px; }
+.board-text-edit { position:absolute; top:0; bottom:0; padding:6px 10px; border:0; background:transparent; color:#218193; font-size:16px; text-align:right; cursor:text; }
+.board-text-edit>span { position:absolute; top:8px; right:10px; opacity:0; }
+.board-text-edit:hover,.board-text-edit:focus-visible { background:#2784990a; outline:2px solid #29899a; outline-offset:-2px; }
+.board-text-edit:hover>span,.board-text-edit:focus-visible>span { opacity:1; }
+.board-inline-text {
+  position:absolute; top:0; height:100%; z-index:2; box-sizing:border-box;
+  margin:0; padding:14px; resize:none; border:2px solid #29899a;
+  background:#fff; color:#1b2b34; font-family:"Yu Gothic UI","Meiryo",sans-serif;
+  outline:none;
+}
+.board-no-cuts { padding:70px 20px; text-align:center; color:#687d89; font-size:14px; }
+@media(max-width:1100px) { .board-paper-scroll{padding:12px 12px 24px}.board-total{width:100%;margin-top:3px} }

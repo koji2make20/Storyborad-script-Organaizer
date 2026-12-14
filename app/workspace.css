@@ -1,0 +1,32 @@
+.workspace-panel { display:flex; flex-direction:column; min-width:0; min-height:0; }
+.workspace-panel-header { display:flex; flex:0 0 26px; min-width:0; align-items:center; gap:4px; padding:2px 5px; border-bottom:1px solid #c2cfd2; background:#e2eaeb; user-select:none; }
+.movie-editor .workspace-panel-header button { min-height:20px; padding:1px 5px; border:0; border-radius:3px; background:transparent; color:#526b75; font-size:10px; line-height:18px; }
+.movie-editor .workspace-panel-header .workspace-panel-handle { display:flex; flex:1 1 auto; min-width:0; align-items:center; gap:5px; overflow:hidden; text-align:left; cursor:grab; touch-action:none; }
+.workspace-panel-handle>span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.movie-editor .workspace-panel-header .workspace-panel-handle:active { cursor:grabbing; }
+.movie-editor .workspace-panel-header button:disabled { cursor:default; opacity:.6; }
+.workspace-panel-body { flex:1 1 auto; min-width:0; min-height:0; }
+.workspace-panel-floating { flex:none!important; max-width:none!important; max-height:none!important; margin:0!important; border:1px solid #8da5af!important; border-radius:5px; padding:0!important; background:#f6f8f8; box-shadow:0 8px 24px #182e4b55; }
+.workspace-panel-floating>.workspace-panel-header { background:#cddde4; border-radius:4px 4px 0 0; }
+.movie-editor .workspace-panel-resize { position:absolute; right:0; bottom:0; width:16px; height:16px; min-height:0; border:0; border-radius:0; padding:0; background:linear-gradient(135deg,transparent 50%,#738e9a 51%,#738e9a 57%,transparent 58%,transparent 68%,#738e9a 69%,#738e9a 75%,transparent 76%); cursor:nwse-resize; touch-action:none; }
+.movie-editor .workspace-panel-resize:disabled { cursor:default; opacity:.25; }
+.workspace-panel-floating>.workspace-panel-body { overflow:auto; }
+.workspace-panel-floating:focus-within { border-color:#317b9c!important; }
+.workspace-panel-slot { display:contents; }
+.workspace-panel-away { display:flex; flex:0 0 32px; min-width:28px; min-height:28px; max-width:100%; align-self:stretch; }
+.workspace-panel-placeholder { display:flex; flex:1; align-items:center; justify-content:center; gap:8px; padding:5px; border:1px dashed #a6b9c1; background:#e8eef1; color:#5d7480; font-size:10px; overflow:hidden; }
+.workspace-panel-placeholder>span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.workspace-panel-away[data-home-panel=tools],.workspace-panel-away[data-home-panel=color],.workspace-panel-away[data-home-panel=shapes] { flex-basis:32px; }
+.workspace-panel-away:is([data-home-panel=tools],[data-home-panel=color],[data-home-panel=shapes])>.workspace-panel-placeholder { flex-direction:column; justify-content:flex-start; }
+.workspace-panel-away:is([data-home-panel=tools],[data-home-panel=color],[data-home-panel=shapes])>.workspace-panel-placeholder>span { writing-mode:vertical-rl; }
+.workspace-panel-away:is([data-home-panel=tools],[data-home-panel=color],[data-home-panel=shapes])>.workspace-panel-placeholder>button { padding:2px!important; writing-mode:vertical-rl; }
+.workspace-panel-error { padding:5px; color:#994b35; font-size:10px; }
+.workspace-window-body { margin:0!important; width:100vw!important; height:100vh!important; min-width:0!important; min-height:0!important; overflow:hidden!important; background:#e8eef1; font:12px "Yu Gothic UI",sans-serif; }
+.workspace-window-mount { display:flex; flex-direction:column; width:100vw; height:100vh; min-width:0; min-height:0; overflow:hidden; }
+.workspace-window-mount>.workspace-panel-native { display:flex; flex:1 1 auto!important; position:relative!important; width:100%!important; height:100%!important; max-width:none!important; max-height:none!important; min-width:0!important; min-height:0!important; padding:0!important; margin:0!important; border:0!important; border-radius:0; box-shadow:none; }
+.workspace-panel-native>.workspace-panel-body { min-height:0; overflow:auto; }
+.workspace-panel-native.movie-timeline-panel>.workspace-panel-body>.movie-timeline-scroll { flex:1 1 auto!important; height:auto!important; min-height:80px; }
+.workspace-panel-native.movie-timeline-panel .movie-timeline-resize { display:none; }
+.workspace-panel-native.movie-timeline-panel>.workspace-panel-body>.movie-timeline-toolbar { max-height:46%; overflow:auto; }
+.workspace-external-home { display:none!important; }
+.workspace-external-content { display:flex; flex:1 1 auto; flex-direction:column; width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; }

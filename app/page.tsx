@@ -4,6 +4,22 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import JSZip from "jszip";
 import { jsPDF } from "jspdf";
 import { ArrayBufferTarget, Muxer } from "mp4-muxer";
+import StoryboardMode, { type StoryboardTextEdit } from './StoryboardMode';
+import MovieMode from './MovieMode';
+import DrawingDialog from './DrawingDialog';
+import { hasVideoLink, videoFileToAsset, initialMedia, hydrateMedia, synchronizeMedia, type DesktopMediaState, type MediaAsset, type MediaCut, type DrawingTarget, type TimelineEdit } from './media-model';
+import { exportStoryboardPages, exportStoryboardWorkbook } from './storyboard-export';
+import {storyboardImageColumnWidth} from './storyboard-model';
+import { prepareMediaImages, prepareMovieFrame, drawMoviePreview } from './movie-render';
+import { writeMovieXdts } from './movie-xdts';
+import { roundToSix, cutsWithDurations, retimeMedia, insertTimelineImages, moveCutImages, splitMediaAtCut, splitImageClip, reorderCutMedia, spliceTimelineFrame } from './timeline-model';
+import { reorderScriptCut } from './script-cut-reorder';
+import { remapDialogueRows, replaceScriptCutText, scriptCutText } from './script-cut-text';
+import { eventElement } from './dom-context';
+import type { MovieSubtitle } from './movie-render';
+import {dialogueOverflowRanges,type DialogueTiming} from './dialogue-overflow';
+import './desktop-shell.css';
+import './web.css';
 
 type Cut = {
   id: string;
@@ -25,6 +41,7 @@ type HistorySnapshot = {
   sceneText: string;
   firstCutName: string;
   cuts: Cut[];
+  media: DesktopMediaState;
   sceneDividers: SceneDivider[];
   partDividers: SceneDivider[];
   focusSide: "scene" | "action" | "dialogue" | null;
@@ -47,6 +64,14 @@ type ExportKind =
   | "blender"
   | null;
 const FPS = 24;
+const exportOptions: [NonNullable<ExportKind>, string][] = [
+        ['project', '作業データ（SSP JSON）'], ['pdf', '台本（縦書きPDF）'],
+        ['storyboard', 'コンテ用画像（ZIP）'], ['storyboardSheet', 'コンテ用スプレッドシート（XLSX / CSV）'],
+        ['movie', 'ムービー（MP4 ZIP）'], ['wav', 'VOICEVOX音声（WAV）'],
+        ['xdts', 'XDTS＋セリフボールド（ZIP）'], ['srt', 'DaVinci Resolve字幕（SRT）'],
+        ['voicevox', 'VOICEVOX台本（CSV）'], ['spreadsheet', 'スプレッドシート（XLSX / CSV）'],
+        ['blender', 'Blender向け カメラ情報'],
+];
 const colors = [
   "#d84f4f",
   "#477fd1",
@@ -246,8 +271,10 @@ const download = (
     a = document.createElement("a");
   a.href = url;
   a.download = name;
+  document.body.appendChild(a);
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
 };
 
 const BLENDER_ADDON = String.raw`bl_info = {
@@ -371,7 +398,7 @@ const saveToChosenLocation = async (
     return;
   }
   try {
-    const handle = await picker({
+    const handle = await picker.call(window, {
         suggestedName: name,
         types: [
           {
@@ -484,6 +511,22 @@ const drawVertical = (
 };
 
 export default function Home() {
+  const [media, setMedia] = useState<DesktopMediaState>(initialMedia);
+  const [workspaceLocked, setWorkspaceLocked] = useState(false);
+  const [drawingTarget, setDrawingTarget] = useState<DrawingTarget | null>(null);
+  const measuredDialogueRef = useRef<{signature:string;subtitleSections:MovieSubtitle[][]}|null>(null);
+  const timingSignatureRef = useRef('');
+  const [measuredDialogueTiming,setMeasuredDialogueTiming]=useState<{signature:string;timings:DialogueTiming[]}|null>(null);
+  const [dialogueScroll,setDialogueScroll]=useState({top:0,left:0});
+  const mediaRef = useRef(media);
+  mediaRef.current = media;
+  const mediaHistoryRef = useRef<DesktopMediaState[]>([]);
+  const mediaHistoryIndex = useRef(-1);
+  const updateMedia = (update: DesktopMediaState | ((current: DesktopMediaState) => DesktopMediaState)) => {
+    const previous = mediaRef.current;
+    const next = typeof update === 'function' ? update(previous) : update;
+    mediaRef.current=next; setMedia(next);
+  };
   const [action, setAction] = useState(sampleA),
     [dialogue, setDialogue] = useState(sampleD),
     [sceneText, setSceneText] = useState(""),
@@ -501,8 +544,7 @@ export default function Home() {
     [cuts, setCuts] = useState<Cut[]>([
       { id: "cut-1", name: "2", line: 5, trimRows: 0 },
     ]),
-    [fontSize, setFontSize] = useState(15),
-    [menu, setMenu] = useState(false),
+    [fontSize, setFontSize] = useState(16),
     [busy, setBusy] = useState(""),
     [fileDragActive, setFileDragActive] = useState(false),
     [dragId, setDragId] = useState<string | null>(null),
@@ -510,10 +552,12 @@ export default function Home() {
     [exportKind, setExportKind] = useState<ExportKind>(null),
     [exportName, setExportName] = useState("storyboard"),
     [movieIncludeAudio, setMovieIncludeAudio] = useState(true),
+    [moviePreviewAudio, setMoviePreviewAudio] = useState(false),
     [movieShowCutNumber, setMovieShowCutNumber] = useState(true),
     [movieShowTimecode, setMovieShowTimecode] = useState(true),
-    [movieDialogueBold, setMovieDialogueBold] = useState(false),
-    [includeAction, setIncludeAction] = useState(false),
+    [movieShowDialogueBoard,setMovieShowDialogueBoard]=useState(true),
+    [movieShowSubtitles,setMovieShowSubtitles]=useState(true),
+    [includeAction, setIncludeAction] = useState(true),
     [gridCount, setGridCount] = useState(6),
     [storyBlockWidth, setStoryBlockWidth] = useState(420),
     [storyBlockHeight, setStoryBlockHeight] = useState(420),
@@ -536,7 +580,7 @@ export default function Home() {
     [cutNameDraft, setCutNameDraft] = useState(""),
     [sceneDragId, setSceneDragId] = useState<string | null>(null),
     [partDragId, setPartDragId] = useState<string | null>(null),
-    [sceneWidth, setSceneWidth] = useState(190),
+    [sceneWidth, setSceneWidth] = useState(140),
     [sceneWidthDragging, setSceneWidthDragging] = useState(false),
     [splitDragging, setSplitDragging] = useState(false),
     [speaking, setSpeaking] = useState(false),
@@ -654,6 +698,7 @@ export default function Home() {
         sceneText,
         firstCutName,
         cuts: cuts.map((cut) => ({ ...cut })),
+        media,
         sceneDividers: sceneDividers.map((divider) => ({ ...divider })),
         partDividers: partDividers.map((divider) => ({ ...divider })),
         focusSide,
@@ -670,6 +715,7 @@ export default function Home() {
       current.dialogue === dialogue &&
       current.sceneText === sceneText &&
       current.firstCutName === firstCutName &&
+      ['assets','panels','columns','layers','clips','cutDurations','dialogueStarts','dialogueDurations','cutImageStarts','subtitlePosition','dialogueBoardPosition','dialogueBoardPositions','cutCameras','layerCameras','firstCutTrimRows'].every(key=>current.media?.[key as keyof DesktopMediaState] === media[key as keyof DesktopMediaState]) &&
       JSON.stringify(current.cuts) === JSON.stringify(cuts) &&
       JSON.stringify(current.sceneDividers) === JSON.stringify(sceneDividers) &&
       JSON.stringify(current.partDividers) === JSON.stringify(partDividers)
@@ -698,7 +744,7 @@ export default function Home() {
       historyIndexRef.current = next.length - 1;
     }
     historyGroupRef.current = { kind, at: now };
-  }, [action, dialogue, sceneText, firstCutName, cuts, sceneDividers, partDividers]);
+  }, [action, dialogue, sceneText, firstCutName, cuts, sceneDividers, partDividers, media.assets, media.panels, media.columns, media.layers, media.clips, media.cutDurations, media.dialogueStarts, media.dialogueDurations, media.cutImageStarts, media.subtitlePosition, media.dialogueBoardPosition, media.dialogueBoardPositions, media.cutCameras, media.layerCameras, media.firstCutTrimRows]);
   const lines = Math.max(
       action.split("\n").length,
       dialogue.split("\n").length,
@@ -728,7 +774,7 @@ export default function Home() {
   const sections = useMemo<Section[]>(() => {
     const marks = [0, ...sortedCuts.map((c) => c.line), lines],
       isTrimmed = (row: number) =>
-        sortedCuts.some(
+        row < (media.firstCutTrimRows??0) || sortedCuts.some(
           (c) => row >= c.line && row < c.line + (c.trimRows ?? 0),
         ),
       // Calculate each automatic cut from cumulative script timing. This
@@ -756,11 +802,47 @@ export default function Home() {
         start,
         end,
         name: i ? (cut?.name ?? String(i + 1)) : firstCutName,
-        frames: endCut?.manual && endCut.frames != null ? endCut.frames : auto,
+        frames: media.cutDurations[i ? sortedCuts[i-1].id : 'first'] ?? (endCut?.manual && endCut.frames != null ? endCut.frames : auto),
       };
     });
-  }, [sortedCuts, lines, dialogue, cps, firstCutName]);
+  }, [sortedCuts, lines, dialogue, cps, firstCutName, media.cutDurations, media.firstCutTrimRows]);
+  const movieDialogueBold=movieShowDialogueBoard||movieShowSubtitles;
   const total = sections.reduce((n, s) => n + s.frames, 0);
+  const mediaCuts = useMemo<MediaCut[]>(() => {
+    let globalStart = 0;
+    return sections.map((section, index) => {
+      const result = { ...section, id: index ? sortedCuts[index-1].id : 'first', globalStart,
+        action: action.split('\n').slice(section.start,section.end).join('\n').trim(), dialogue: dialogue.split('\n').slice(section.start,section.end).join('\n').trim() };
+      globalStart += section.frames; return result;
+    });
+  }, [sections, sortedCuts, action, dialogue]);
+  const storyboardTextByCut=useMemo(()=>Object.fromEntries(mediaCuts.map(cut=>[cut.id,scriptCutText({action,dialogue},cut)])),[mediaCuts,action,dialogue]);
+  const timingSignature=JSON.stringify({cuts:mediaCuts.map(c=>[c.id,c.start,c.end,c.frames]),dialogue,cps,starts:media.dialogueStarts,durations:media.dialogueDurations,voicevoxUrl,voicevoxSpeakerStyles,playbackRate,syncPlaybackRate});
+  timingSignatureRef.current=timingSignature;
+  const previousMediaCuts = useRef<MediaCut[] | null>(null);
+  const skipNextRetime = useRef(false);
+  const boundaryRetimeBase = useRef<{id:string;cuts:MediaCut[];media:DesktopMediaState}|null>(null);
+  useEffect(() => {
+    const previous=previousMediaCuts.current;
+    if(previous&&!skipNextRetime.current&&previous.map(c=>c.id).join('|')!==mediaCuts.map(c=>c.id).join('|')) {
+      // A divider added/removed in the scenario partitions/merges the existing time.
+      const durations:Record<string,number>={};
+      const frameAtRow=(row:number)=>Math.round(previous.reduce((sum,old)=>sum+old.frames*Math.max(0,Math.min(old.end,row)-old.start)/Math.max(1,old.end-old.start),0));
+      for(const cut of mediaCuts)durations[cut.id]=Math.max(0,frameAtRow(cut.end)-frameAtRow(cut.start));
+      const adjusted=cutsWithDurations(mediaCuts,durations);
+      previousMediaCuts.current=adjusted;
+      setMedia(current=>{const next=synchronizeMedia({...current,cutDurations:durations},adjusted);mediaRef.current=next;return next;});
+      return;
+    }
+    previousMediaCuts.current=mediaCuts;
+    setMedia(current=>{
+      const changed=previous && previous.length===mediaCuts.length && previous.every((cut,i)=>cut.id===mediaCuts[i].id) && previous.some((cut,i)=>cut.frames!==mediaCuts[i].frames);
+      const timed=changed&&!skipNextRetime.current?retimeMedia(current,previous!,mediaCuts):current;
+      skipNextRetime.current=false;
+      const next=synchronizeMedia(timed,mediaCuts); mediaRef.current=next; return next;
+    });
+  }, [mediaCuts, media.panels, media.assets, media.layers]);
+  useEffect(() => { setFileDragActive(false); if (speaking) toggleSpeech(); }, [media.mode]);
   const formatDisplayedDuration = (frames: number) =>
     mode === "frames"
       ? plus(frames)
@@ -850,7 +932,7 @@ export default function Home() {
         .slice(0, sectionIndex)
         .reduce((sum, item) => sum + item.frames, 0),
       isTrimmed = (line: number) =>
-        sortedCuts.some(
+        line < (media.firstCutTrimRows??0) || sortedCuts.some(
           (cut) => line >= cut.line && line < cut.line + (cut.trimRows ?? 0),
         ),
       localLines: string[] = [];
@@ -1029,37 +1111,20 @@ export default function Home() {
     }).join("\n").trim();
   };
   const exportStoryboardSheet = async (name: string) => {
-    const headers = [
-      ...(storyShowCut ? ["Cut"] : []), "画像用空欄",
-      ...(includeAction ? ["ト書き"] : []), "セリフ",
-      ...(storyShowDuration ? ["尺（24fps）"] : []), "備考",
-    ];
-    const rows: SpreadsheetCell[][] = [headers];
-    const rowHeights = [Math.max(24, storyFontSize * 1.2)];
-    for (const section of sections) {
-      const actionText = actionLines.slice(section.start, section.end).join("\n").trim();
-      const dialogueText = storyboardDialogue(section.start, section.end);
-      rows.push([
-        ...(storyShowCut ? [section.name] : []), "",
-        ...(includeAction ? [actionText] : []), dialogueText,
-        ...(storyShowDuration ? [plus(section.frames)] : []), "",
-      ]);
-      // Excel row heights are in points and are limited to 409 points.
-      const charsPerLine = Math.max(1, Math.floor((storyBlockWidth - 36) / storyFontSize));
-      const textLines = (text: string) => text.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(Array.from(line).length / charsPerLine)), 0);
-      rowHeights.push(Math.min(409, Math.max(storyBlockHeight * 0.75, Math.max(textLines(dialogueText), includeAction ? textLines(actionText) : 0) * storyFontSize * 1.55 * 0.75 + 27)));
-    }
-    if (spreadsheetFormat === "csv") {
-      download(`${name}_storyboard.csv`, "\ufeff" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n"), "text/csv;charset=utf-8");
-      return;
-    }
-    const textWidth = Math.min(100, Math.max(12, (storyBlockWidth - 5) / 7));
-    const widths = [
-      ...(storyShowCut ? [Math.max(12, storyFontSize * 5 / 7)] : []), textWidth,
-      ...(includeAction ? [textWidth] : []), textWidth,
-      ...(storyShowDuration ? [Math.max(14, storyFontSize * 9 / 7)] : []), 24,
-    ];
-    download(`${name}_storyboard.xlsx`, await createSpreadsheetWorkbook([{ name: "コンテ", rows, widths, rowHeights }], storyFontSize * 0.75), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    setBusy('コンテ表を作成中…');
+    try {
+      if (spreadsheetFormat === 'xlsx') {
+        download(name+'_storyboard.xlsx', await exportStoryboardWorkbook({cuts:mediaCuts,media,name,rowsPerPage:gridCount,fontSize:storyFontSize,showCut:storyShowCut,showDuration:storyShowDuration,includeAction,blockWidth:storyBlockWidth,blockHeight:storyBlockHeight}), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      } else {
+        const labels={cut:'カットNO',image:'画像',action:'ト書き',dialogue:'セリフ',duration:'尺'};
+        const columns=media.columns.filter(column=>(column!=='cut'||storyShowCut)&&(column!=='duration'||storyShowDuration)&&(column!=='action'||includeAction));
+        const rows=[columns.map(column=>labels[column]),...media.panels.map(panel=>{
+          const cut=mediaCuts.find(item=>item.id===panel.cutId);
+          return columns.map(column=>!cut ? (column==='image'?'│':'') : column==='cut'?cut.name:column==='duration'?plus(cut.frames):column==='image'?panel.assetIds.map(id=>media.assets.find(asset=>asset.id===id)?.name??'').join(' / '):cut[column]);
+        })];
+        download(name+'_storyboard.csv','\ufeff'+rows.map(row=>row.map(csvCell).join(',')).join('\r\n'),'text/csv;charset=utf-8');
+      }
+    } finally {setBusy('');}
   };
   const exportBlenderCameraInfo = async (name: string) => {
     const outerDividers =
@@ -1224,6 +1289,20 @@ export default function Home() {
       }
       dialogueEnterRef.current = null;
     }
+    if(side==='dialogue'&&delta!==0) {
+      let suffix=0;while(suffix<oldLines.length-changed&&suffix<own.length-changed&&oldLines[oldLines.length-1-suffix]===own[own.length-1-suffix])suffix++;
+      const remapRow = (row: number) => {
+        if (row < changed) return row;
+        if (row >= oldLines.length - suffix) return row + delta;
+        if (row === changed && own[row]?.trim() && oldLines[row]?.trim()) return row;
+      };
+      updateMedia(current => ({
+        ...current,
+        dialogueStarts: remapDialogueRows(current.dialogueStarts, remapRow),
+        dialogueDurations: remapDialogueRows(current.dialogueDurations, remapRow),
+        dialogueBoardPositions: remapDialogueRows(current.dialogueBoardPositions, remapRow),
+      }));
+    }
     if (side === "dialogue" && delta !== 0)
       setCuts((current) => {
         const shifted = current.map((cut) =>
@@ -1366,10 +1445,12 @@ export default function Home() {
     const history = historyRef.current,
       snapshot = history[nextIndex];
     if (!snapshot) return;
+    boundaryRetimeBase.current=null;
+    window.dispatchEvent(new Event('sso:history-change'));
     historyIndexRef.current = nextIndex;
     historyGroupRef.current = null;
     playbackRunRef.current += 1;
-    speechSynthesis.cancel();
+    window.speechSynthesis?.cancel();
     stopPlaybackClock();
     setSpeaking(false);
     setAction(snapshot.action);
@@ -1377,13 +1458,15 @@ export default function Home() {
     setSceneText(snapshot.sceneText ?? "");
     setFirstCutName(snapshot.firstCutName ?? "1");
     setCuts(snapshot.cuts.map((cut) => ({ ...cut })));
+    skipNextRetime.current=true;
+    if(snapshot.media) updateMedia({...snapshot.media,mode:media.mode,previewFrame:media.previewFrame});
     setSceneDividers(
       (snapshot.sceneDividers ?? []).map((divider) => ({ ...divider })),
     );
     setPartDividers(
       (snapshot.partDividers ?? []).map((divider) => ({ ...divider })),
     );
-    if (snapshot.focusSide) {
+    if (snapshot.focusSide && media.mode==='scenario') {
       const target =
         snapshot.focusSide === "scene"
           ? sceneRef.current
@@ -1401,10 +1484,11 @@ export default function Home() {
       };
     }
   };
-  const handleHistoryKeyDown = (e: React.KeyboardEvent) => {
-    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.nativeEvent.isComposing)
+  const handleHistoryKeyDown = (e: React.KeyboardEvent | KeyboardEvent) => {
+    if(e.defaultPrevented)return;
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || ('nativeEvent' in e ? e.nativeEvent.isComposing : e.isComposing))
       return;
-    if (e.target instanceof HTMLInputElement) return;
+    if (eventElement(e)?.tagName==='INPUT') return;
     const key = e.key.toLowerCase(),
       undo = key === "z" && !e.shiftKey,
       redo = key === "y" || (key === "z" && e.shiftKey);
@@ -1446,9 +1530,10 @@ export default function Home() {
       ].sort((a, b) => a.line - b.line);
     });
   const moveCuts = (id: string, line: number) =>
-    setCuts((v) => {
+    {
+      const v=cuts;
       const moving = v.find((c) => c.id === id);
-      if (!moving) return v;
+      if (!moving) return;
       const ids = selectedCutIds.has(id) ? selectedCutIds : new Set([id]),
         delta = line - dragAnchorLine.current,
         occupied = new Set(v.filter((c) => !ids.has(c.id)).map((c) => c.line));
@@ -1460,8 +1545,12 @@ export default function Home() {
           return occupied.has(next) || next === c.line ? c : { ...c, line: next, manual: c.locked ? true : false };
         })
         .sort((a, b) => a.line - b.line);
-      return updated.every((cut, index) => cut === v[index]) ? v : updated;
-    });
+      if(updated.every((cut,index)=>cut===v[index]))return;
+      setCuts(updated);
+      const durations={...media.cutDurations};
+      v.forEach((cut,index)=>{if(ids.has(cut.id)&&!cut.locked){delete durations[cut.id];delete durations[index?v[index-1].id:'first'];}});
+      updateMedia(current=>({...current,cutDurations:durations}));
+    };
   const dragMove = (e: React.PointerEvent) => {
     if ((!dragId && !resizeId) || !cutLayerRef.current) return;
     const rect = cutLayerRef.current.getBoundingClientRect(),
@@ -1556,7 +1645,7 @@ export default function Home() {
     };
     if (speaking) {
       playbackRunRef.current += 1;
-      speechSynthesis.cancel();
+      window.speechSynthesis?.cancel();
       stopVoicevoxAudio();
       stopPlaybackClock();
       setSpeaking(false);
@@ -1581,7 +1670,7 @@ export default function Home() {
       const line = remaining[offset],
         lineStart = absoluteStart,
         row = startRow + offset,
-        trimmed = sortedCuts.some(
+        trimmed = row < (media.firstCutTrimRows??0) || sortedCuts.some(
           (cut) => row >= cut.line && row < cut.line + (cut.trimRows ?? 0),
         );
       absoluteStart += line.length + (offset < remaining.length - 1 ? 1 : 0);
@@ -1617,7 +1706,7 @@ export default function Home() {
     setPlaybackCursor(cursor);
     playbackSelectionRef.current = { start: cursor, end: originalEnd };
     const run = ++playbackRunRef.current;
-    speechSynthesis.cancel();
+    window.speechSynthesis?.cancel();
     stopVoicevoxAudio();
     setSpeaking(true);
     const playNext = async (index: number) => {
@@ -1768,6 +1857,14 @@ export default function Home() {
     );
     setDragId(id);
   };
+  function nextDividerLine(dividers: SceneDivider[]) {
+    const editor = dialogueRef.current;
+    const start = editor ? editor.value.slice(0,editor.selectionStart).split('\n').length-1 : 0;
+    const occupied = new Set(dividers.map(divider=>divider.line));
+    let row = start;
+    while(occupied.has(row)) row++;
+    return row;
+  }
   const addSceneDivider = (line: number) =>
     setSceneDividers((current) =>
       current.some((divider) => divider.line === line)
@@ -1870,11 +1967,9 @@ export default function Home() {
       setEditingDurationId(null);
       return;
     }
-    setCuts((value) =>
-      value.map((item) =>
-        item.id === cut.id ? { ...item, frames, manual: true } : item,
-      ),
-    );
+    const index=sortedCuts.findIndex(item=>item.id===cut.id);
+    const cutId=index>0?sortedCuts[index-1].id:'first';
+    updateMedia(current=>({...current,cutDurations:{...current.cutDurations,[cutId]:Math.max(1,frames)}}));
     setEditingDurationId(null);
   };
   const patternRegex = (pattern: string) => {
@@ -1939,11 +2034,29 @@ export default function Home() {
   };
   const importFile = async (file?: File) => {
     if (!file) return;
+    window.dispatchEvent(new Event('sso:movie-stop'));
+    if (speaking) toggleSpeech();
     setBusy(`${file.name} を解析中…`);
     try {
       const ext = file.name.toLowerCase().split(".").pop();
       if (ext === "json") {
         const p = JSON.parse(await file.text());
+        previousMediaCuts.current=null;
+        setMedia(hydrateMedia(p.desktop_media));
+        window.dispatchEvent(new Event('sso:history-change'));
+        mediaHistoryRef.current=[]; mediaHistoryIndex.current=-1;
+        setMoviePreviewAudio(false);
+        if (p.desktop_export) {
+          const options=p.desktop_export;
+          setGridCount(options.rows === 5 ? 5 : 6);
+          setIncludeAction(options.includeAction !== false);
+          setMovieShowDialogueBoard(options.showDialogueBoard??options.dialogueBold!==false);
+          setMovieShowSubtitles(options.showSubtitles??options.dialogueBold!==false);
+          setMovieShowCutNumber(options.showCutNumber !== false);
+          setMovieShowTimecode(options.showTimecode !== false);
+          setMovieIncludeAudio(options.includeAudio !== false);
+          setMoviePreviewAudio(options.previewAudio === true);
+        }
         setAction(p.action ?? "");
         setDialogue(
           (p.dialogue ?? "").replaceAll("［", "[").replaceAll("］", "]"),
@@ -2060,8 +2173,8 @@ export default function Home() {
       if (ext === "docx") {
         const buffer = await file.arrayBuffer();
         try {
-          const module = await import("mammoth/mammoth.browser"),
-            mammoth = (module as any).default ?? module;
+          const mammothModule = await import("mammoth/mammoth.browser"),
+            mammoth = mammothModule.default;
           text = (await mammoth.extractRawText({ arrayBuffer: buffer })).value;
         } catch {
           text = "";
@@ -2112,13 +2225,9 @@ export default function Home() {
         for (let n = 1; n <= pdf.numPages; n++) {
           const page = await pdf.getPage(n),
             content = await page.getTextContent(),
-            items = (content.items as any[])
-              .filter((x) => x.str?.trim())
-              .map((x) => ({
-                s: String(x.str),
-                x: Number(x.transform[4]),
-                y: Number(x.transform[5]),
-              }));
+            items = content.items.flatMap(x => 'str' in x && x.str.trim() ? [{
+              s: String(x.str), x:Number(x.transform[4]), y:Number(x.transform[5]),
+            }] : []);
           const xs = new Set(items.map((x) => Math.round(x.x / 8))),
             ys = new Set(items.map((x) => Math.round(x.y / 8))),
             vertical = xs.size > ys.size * 0.65;
@@ -2161,6 +2270,10 @@ export default function Home() {
         text = pages.join("\n");
       } else text = await file.text();
       const { left, right } = splitImportedText(text);
+      previousMediaCuts.current=null;
+      setMoviePreviewAudio(false);
+      setMedia(current => ({...initialMedia(), mode:current.mode}));
+      mediaHistoryRef.current=[]; mediaHistoryIndex.current=-1;
       setAction(left.join("\n"));
       setDialogue(right.join("\n"));
       setSceneText("");
@@ -2193,6 +2306,9 @@ export default function Home() {
     JSON.stringify(
       {
         version: 48,
+        desktop_version: 3,
+        desktop_media: media,
+        desktop_export: { rows:gridCount, includeAction, dialogueBold:movieDialogueBold, showDialogueBoard:movieShowDialogueBoard,showSubtitles:movieShowSubtitles, showCutNumber:movieShowCutNumber, showTimecode:movieShowTimecode, includeAudio:movieIncludeAudio, previewAudio:moviePreviewAudio },
         chars_per_sec: cps,
         mode: mode === "frames" ? 0 : mode === "seconds" ? 1 : 2,
         font_size: fontSize,
@@ -2225,6 +2341,13 @@ export default function Home() {
       const ms = Math.round((f * 1000) / FPS);
       return `${String(Math.floor(ms / 3600000)).padStart(2, "0")}:${String(Math.floor((ms % 3600000) / 60000)).padStart(2, "0")}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, "0")},${String(ms % 1000).padStart(3, "0")}`;
     };
+    if(Object.keys(media.dialogueStarts).length) {
+      const measured=measuredDialogueRef.current;
+      const lists=movieIncludeAudio&&measured?.signature===timingSignature?measured.subtitleSections:renderSilentMovieSections().subtitleSections;
+      const grouped=new Map<string,{start:number;end:number;body:string}>();
+      lists.forEach((cues,i)=>cues.forEach((cue,j)=>{const key=cue.key??i+':'+j,start=mediaCuts[i].globalStart+cue.startFrame,end=mediaCuts[i].globalStart+cue.endFrame,old=grouped.get(key);grouped.set(key,{start:Math.min(old?.start??Infinity,start),end:Math.max(old?.end??0,end),body:cue.body});}));
+      return [...grouped.values()].sort((a,b)=>a.start-b.start).map((cue,i)=>`${i+1}\n${tc(cue.start)} --> ${tc(cue.end)}\n${cue.body}\n\n`).join('');
+    }
     for (const s of sections) {
       const body = dialogueLines
         .slice(s.start, s.end)
@@ -2331,10 +2454,10 @@ export default function Home() {
           }
           if (row < sectionLines.length - 1) cursor += 6;
         }
-        const fields: any[] = [
+        const fields: {fieldId:number;tracks:{trackNo:number;frames:object[]}[]}[] = [
             { fieldId: 0, tracks: [{ trackNo: 0, frames: [] }] },
           ],
-          headers: any[] = [{ fieldId: 0, names: ["S1"] }];
+          headers: {fieldId:number;names:string[]}[] = [{ fieldId: 0, names: ["S1"] }];
         if (dialogFrames.length) {
           fields.push({
             fieldId: 3,
@@ -2379,10 +2502,16 @@ export default function Home() {
   const exportXdtsNamed = async () => {
     setBusy("XDTS＋セリフボールドを作成中…");
     try {
-      const base = safe(exportName),
+      const base = safe(exportName).replace(/[. ]+$/, "") || "xdts_export",
         zip = new JSZip(),
         root = zip.folder(base)!;
-      for (let i = 0; i < sections.length; i++) {
+      if (media.mode === 'movie') {
+        window.dispatchEvent(new Event('sso:movie-stop'));
+        const measured = measuredDialogueRef.current;
+        const cues = moviePreviewAudio && measured?.signature === timingSignature
+          ? measured.subtitleSections : renderSilentMovieSections().subtitleSections;
+        await writeMovieXdts(root, base, mediaCuts.map(cut => xdtsCut(cut.name)), media, mediaCuts, cues, speakerColors);
+      } else for (let i = 0; i < sections.length; i++) {
         const s = sections[i],
           cutCode = xdtsCut(s.name),
           dir = root.folder(`C${cutCode}`)!,
@@ -2417,10 +2546,10 @@ export default function Home() {
           }
           if (row < sectionLines.length - 1) cursor += 6;
         }
-        const fields: any[] = [
+        const fields: {fieldId:number;tracks:{trackNo:number;frames:object[]}[]}[] = [
             { fieldId: 0, tracks: [{ trackNo: 0, frames: [] }] },
           ],
-          headers: any[] = [{ fieldId: 0, names: ["S1"] }];
+          headers: {fieldId:number;names:string[]}[] = [{ fieldId: 0, names: ["S1"] }];
         if (dialogFrames.length) {
           fields.push({
             fieldId: 3,
@@ -2461,105 +2590,19 @@ export default function Home() {
         await zip.generateAsync({ type: "blob" }),
         "application/zip",
       );
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'XDTSを書き出せませんでした。');
     } finally {
       setBusy("");
     }
   };
   const exportStoryboard = async () => {
-    setBusy("コンテ画像を作成中…");
+    setBusy('コンテ画像を作成中…');
     try {
-      const base = safe(exportName),
-        zip = new JSZip(),
-        blockW = storyBlockWidth,
-        blockH = storyBlockHeight,
-        margin = 90,
-        header = 80,
-        pageW = margin * 2 + blockW * (includeAction ? 2 : 1),
-        pageH = header + blockH * gridCount + 50;
-      let pageNo = 1,
-        used = 0,
-        canvas = document.createElement("canvas"),
-        ctx = canvas.getContext("2d")!;
-      const startPage = () => {
-        canvas = document.createElement("canvas");
-        canvas.width = pageW;
-        canvas.height = pageH;
-        ctx = canvas.getContext("2d")!;
-        ctx.fillStyle = "#fff";
-        ctx.fillRect(0, 0, pageW, pageH);
-        ctx.fillStyle = "#111";
-        ctx.font = 'bold 26px "Yu Gothic UI"';
-        ctx.fillText(`${base}  ${String(pageNo).padStart(2, "0")}`, margin, 48);
-        ctx.strokeStyle = "#777";
-        for (let n = 0; n < gridCount; n++) {
-          if (includeAction)
-            ctx.strokeRect(margin, header + n * blockH, blockW, blockH);
-          ctx.strokeRect(
-            margin + (includeAction ? blockW : 0),
-            header + n * blockH,
-            blockW,
-            blockH,
-          );
-        }
-        used = 0;
-      };
-      startPage();
-      const finishPage = async () => {
-          zip.file(
-            `${base}_${String(pageNo++).padStart(2, "0")}.png`,
-            await new Promise<Blob>((resolve, reject) =>
-              canvas.toBlob((b) => b ? resolve(b) : reject(new Error("コンテ画像を生成できませんでした。")), "image/png"),
-            ),
-          );
-      };
-      for (const s of sections) {
-        ctx.font = `${storyFontSize}px "Yu Gothic UI",sans-serif`;
-        const actionText = includeAction ? boxLines(ctx, actionLines.slice(s.start, s.end).join("\n").trim(), blockW - 36) : [];
-        const dialogueText = boxLines(ctx, storyboardDialogue(s.start, s.end), blockW - 36);
-        const lineHeight = Math.ceil(storyFontSize * 1.55);
-        const linesPerBlock = Math.max(1, Math.floor((blockH - 36) / lineHeight));
-        const blocks = Math.max(1, Math.ceil(Math.max(1, s.frames) / 72), Math.ceil(Math.max(actionText.length, dialogueText.length) / linesPerBlock));
-        if (used > 0 && used + blocks > gridCount) {
-          await finishPage();
-          startPage();
-        }
-        let remaining = blocks, actionOffset = 0, dialogueOffset = 0;
-        while (remaining > 0) {
-        const chunkBlocks = Math.min(remaining, gridCount - used),
-          top = header + used * blockH,
-          h = chunkBlocks * blockH,
-          dx = margin + (includeAction ? blockW : 0),
-          capacity = Math.max(1, Math.floor((h - 36) / lineHeight));
-        ctx.fillStyle = "#111";
-        ctx.font = 'bold 24px "Yu Gothic UI"';
-        if (storyShowCut) ctx.fillText(s.name, 12, top + 32, margin - 24);
-        ctx.font = '18px "Yu Gothic UI"';
-        if (storyShowDuration && remaining === chunkBlocks) ctx.fillText(plus(s.frames), dx + blockW + 12, top + h - 10, margin - 24);
-        ctx.font = `${storyFontSize}px "Yu Gothic UI",sans-serif`;
-        ctx.textBaseline = "top";
-        if (includeAction) {
-          ctx.fillStyle = "#444";
-          actionText.slice(actionOffset, actionOffset + capacity).forEach((line, i) => ctx.fillText(line, margin + 18, top + 18 + i * lineHeight));
-        }
-        ctx.fillStyle = "#111";
-        dialogueText.slice(dialogueOffset, dialogueOffset + capacity).forEach((line, i) => ctx.fillText(line, dx + 18, top + 18 + i * lineHeight));
-        ctx.textBaseline = "alphabetic";
-        actionOffset += capacity;
-        dialogueOffset += capacity;
-        used += chunkBlocks;
-        remaining -= chunkBlocks;
-        if (remaining > 0) { await finishPage(); startPage(); }
-        }
-      }
-      await finishPage();
-      download(
-        `${base}_storyboard.zip`,
-        await zip.generateAsync({ type: "blob" }),
-        "application/zip",
-      );
-    } finally {
-      setBusy("");
-    }
+      const name=safe(exportName);
+      const body=await exportStoryboardPages({cuts:mediaCuts,media,name,rowsPerPage:gridCount,fontSize:storyFontSize,showCut:storyShowCut,showDuration:storyShowDuration,includeAction,blockWidth:storyBlockWidth,blockHeight:storyBlockHeight});
+      download(name+'_storyboard.zip',body,'application/zip');
+    } finally {setBusy('');}
   };
   const exportPdf = async () => {
     setBusy("縦書きPDFを作成中…");
@@ -2680,17 +2723,44 @@ export default function Home() {
     }
     return buffer;
   };
+  const applyDialogueTiming = (rendered: {sampleRate:number;pcmSections:Float32Array[];subtitleSections:MovieSubtitle[][]}) => {
+    const {sampleRate}=rendered, samplesPerFrame=sampleRate/FPS;
+    const output=rendered.pcmSections.length ? sections.map(section=>new Float32Array(Math.round(section.frames*samplesPerFrame))) : [];
+    const cues:MovieSubtitle[][]=sections.map(()=>[]),dialogueTimings:DialogueTiming[]=[];
+    rendered.subtitleSections.forEach((list,sectionIndex)=>list.forEach((cue,cueIndex)=>{
+      const sourceCut=mediaCuts[sectionIndex]; if(!sourceCut)return;
+      const key=cue.key??sourceCut.id+':'+cueIndex;
+      const start=media.dialogueStarts[key]??sourceCut.globalStart+cue.startFrame;
+      const audioEnd = start + cue.endFrame - cue.startFrame;
+      const end = start + (media.dialogueDurations[key] ?? cue.endFrame - cue.startFrame);
+      dialogueTimings.push({key,body:cue.body,sourceCutId:sourceCut.id,startFrame:start,endFrame:end});
+      mediaCuts.forEach((cut,index)=>{
+        const overlapStart=Math.max(start,cut.globalStart),overlapEnd=Math.min(end,cut.globalStart+cut.frames);
+        if (overlapEnd > overlapStart) cues[index].push({...cue,key,startFrame:overlapStart-cut.globalStart,endFrame:overlapEnd-cut.globalStart});
+        const audioStart = Math.max(start, cut.globalStart);
+        const audioStop = Math.min(audioEnd, cut.globalStart + cut.frames);
+        if (!output.length || audioStop <= audioStart) return;
+        const source=rendered.pcmSections[sectionIndex];
+        const sourceOffset=Math.round((cue.startFrame+audioStart-start)*samplesPerFrame),destination=Math.round((audioStart-cut.globalStart)*samplesPerFrame);
+        const length=Math.min(Math.round((audioStop-audioStart)*samplesPerFrame),source.length-sourceOffset,output[index].length-destination);
+        for(let i=0;i<length;i++)output[index][destination+i]+=source[sourceOffset+i];
+      });
+    }));
+    cues.forEach(list=>list.sort((a,b)=>a.startFrame-b.startFrame));
+    return {sampleRate,pcmSections:output,subtitleSections:cues,dialogueTimings};
+  };
   const renderVoicevoxPcmSections = async () => {
+    const requestedSignature=timingSignature;
     if (!voicevoxStyles.length)
       throw new Error(
         "再生設定でVOICEVOXへ接続し、話者スタイルを設定してください。",
       );
-    type SpeechItem = { speaker: string; body: string };
+    type SpeechItem = { speaker: string; body: string; key:string };
     type AudioChunk =
-      | { audio: AudioBuffer; body: string; speaker: string }
+      | { audio: AudioBuffer; body: string; speaker: string; key:string }
       | { pauseSeconds: number };
     const isTrimmed = (row: number) =>
-        sortedCuts.some(
+        row < (media.firstCutTrimRows??0) || sortedCuts.some(
           (cut) => row >= cut.line && row < cut.line + (cut.trimRows ?? 0),
         ),
       lines = dialogue.split("\n"),
@@ -2707,9 +2777,9 @@ export default function Home() {
         if (parsed) {
           activeSpeaker = parsed.speaker;
           if (parsed.body)
-            items.push({ speaker: parsed.speaker, body: parsed.body });
+            items.push({ speaker: parsed.speaker, body: parsed.body, key:'row-'+row });
         } else if (lines[row]?.trim()) {
-          items.push({ speaker: activeSpeaker, body: lines[row].trim() });
+          items.push({ speaker: activeSpeaker, body: lines[row].trim(),key:'row-'+row });
         }
         // readingFrames adds six frames for every newline, not only blank rows.
         if (index < rows.length - 1) items.push({ pauseFrames: 6 });
@@ -2766,6 +2836,7 @@ export default function Home() {
                   audio: await synthesize(item, speed),
                   body: item.body,
                   speaker: item.speaker,
+                  key:item.key,
                 });
                 if (!retry) completed++;
               }
@@ -2797,7 +2868,7 @@ export default function Home() {
           renderedSections
             .flatMap((entry) => entry.chunks)
             .find(
-              (chunk): chunk is { audio: AudioBuffer; body: string; speaker: string } =>
+              (chunk): chunk is { audio: AudioBuffer; body: string; speaker: string; key:string } =>
                 "audio" in chunk,
             )
             ?.audio.sampleRate ?? 24000,
@@ -2818,15 +2889,17 @@ export default function Home() {
           endFrame: number;
           body: string;
           speaker: string;
+          key?:string;
         }[][] = [],
         pcmSections = renderedSections.map(
         (entry, sectionIndex) => {
-          const output = new Float32Array(sectionLengths[sectionIndex]);
+          const output = new Float32Array(Math.max(sectionLengths[sectionIndex],Math.ceil(entry.chunks.reduce((sum,chunk)=>sum+("audio" in chunk?chunk.audio.duration:chunk.pauseSeconds),0)*sampleRate)));
           const cues: {
             startFrame: number;
             endFrame: number;
             body: string;
             speaker: string;
+            key?:string;
           }[] = [];
           let position = 0;
           const sectionEnd = output.length;
@@ -2857,6 +2930,7 @@ export default function Home() {
             endFrame,
             body: chunk.body,
             speaker: chunk.speaker,
+            key:chunk.key,
           });
           for (let i = 0; i < length; i++) {
             const sourceIndex = Math.min(
@@ -2879,7 +2953,9 @@ export default function Home() {
         },
       );
       setBusy("WAVファイルを作成中…");
-      return { sampleRate, pcmSections, subtitleSections };
+      const rendered=applyDialogueTiming({ sampleRate, pcmSections, subtitleSections });
+      if(timingSignatureRef.current===requestedSignature){measuredDialogueRef.current={signature:requestedSignature,subtitleSections:rendered.subtitleSections};setMeasuredDialogueTiming({signature:requestedSignature,timings:rendered.dialogueTimings});}
+      return rendered;
     } finally {
       await audioContext.close();
       setBusy("");
@@ -2907,19 +2983,15 @@ export default function Home() {
     }
     download(`${name}_wav.zip`, await zip.generateAsync({ type: "blob" }), "application/zip");
   };
-  const renderSilentMovieSections = () => {
+  const renderSilentMovieSections = (exportAudio = false) => {
     const sampleRate = 24000,
-      pcmSections = sections.map(
-        (section) =>
-          new Float32Array(
-            Math.max(0, Math.round((section.frames / FPS) * sampleRate)),
-          ),
-      ),
+      pcmSections: Float32Array[] = [],
       subtitleSections: {
         startFrame: number;
         endFrame: number;
         body: string;
         speaker: string;
+        key?:string;
       }[][] = [];
     let activeSpeaker = "";
     sections.forEach((section) => {
@@ -2928,10 +3000,11 @@ export default function Home() {
           endFrame: number;
           body: string;
           speaker: string;
+          key?:string;
         }[] = [],
-        rows = dialogueLines.slice(section.start, section.end);
+        rows = dialogueLines.slice(section.start, section.end).map((line,index)=>({line,row:section.start+index})).filter(({row})=>row >= (media.firstCutTrimRows??0) && !sortedCuts.some(c=>row>=c.line&&row<c.line+(c.trimRows??0)));
       let position = 0;
-      rows.forEach((line, index) => {
+      rows.forEach(({line,row}, index) => {
         const parsed = parseDialogue(line);
         let body = "", speaker = activeSpeaker;
         if (parsed) {
@@ -2941,13 +3014,14 @@ export default function Home() {
         } else if (line.trim()) {
           body = line.trim();
         }
-        if (body && position < section.frames) {
+        if (body) {
           const duration = Math.max(1, readingFrames(body, cps));
           cues.push({
             startFrame: position,
-            endFrame: Math.min(section.frames, position + duration),
+            endFrame: position + duration,
             body,
             speaker,
+            key: "row-"+row,
           });
           position += duration;
         }
@@ -2955,50 +3029,18 @@ export default function Home() {
       });
       subtitleSections.push(cues);
     });
-    return { sampleRate, pcmSections, subtitleSections };
-  };
-  const movieTimecode = (frames: number) => {
-    const minutes = Math.floor(frames / (FPS * 60)),
-      seconds = Math.floor(frames / FPS) % 60,
-      rest = frames % FPS;
-    return [minutes, seconds, rest]
-      .map((value) => String(value).padStart(2, "0"))
-      .join(":");
-  };
-  const drawMovieFrame = (
-    ctx: CanvasRenderingContext2D,
-    cutNumber: string,
-    frameNumber: number,
-    boldSpeaker = "",
-  ) => {
-    ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, 1920, 1080);
-    if (movieShowCutNumber) {
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = "#ef3f35";
-      ctx.font = '700 64px "Yu Gothic UI", sans-serif';
-      ctx.fillText(cutNumber, 160, 80, 240);
-    }
-    if (movieShowTimecode) {
-      ctx.textAlign = "right";
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = "#fff";
-      ctx.font = '600 54px "Consolas", "Courier New", monospace';
-      ctx.fillText(movieTimecode(frameNumber), 1880, 1020);
-    }
-    if (!boldSpeaker) return;
-    const speakerIndex = Math.max(0, speakers.indexOf(boldSpeaker)),
-      color = speakerColors[boldSpeaker] ?? colors[speakerIndex % colors.length];
-    drawSpeakerBoard(ctx, boldSpeaker, color, 520, 800);
+    const timing = applyDialogueTiming({ sampleRate, pcmSections, subtitleSections });
+    if (exportAudio) timing.pcmSections = sections.map(section=>new Float32Array(Math.round(section.frames*sampleRate/FPS)));
+    return timing;
   };
   const exportMovieZipWithFfmpeg = async (name: string) => {
+    await prepareMediaImages(media);
     const { FFmpeg } = await import("@ffmpeg/ffmpeg"),
       ffmpeg = new FFmpeg(),
       basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "",
       { sampleRate, pcmSections, subtitleSections } = movieIncludeAudio
         ? await renderVoicevoxPcmSections()
-        : renderSilentMovieSections(),
+        : renderSilentMovieSections(true),
       zip = new JSZip(),
       canvas = document.createElement("canvas");
     canvas.width = 1920;
@@ -3064,15 +3106,11 @@ export default function Home() {
         const frameNames: string[] = [];
         let groupFrame = 0;
         for (const sectionIndex of group.indexes) {
-          const section = sections[sectionIndex], cutNumber = xdtsCut(section.name);
+          const section = sections[sectionIndex];
           for (let frameIndex = 0; frameIndex < section.frames; frameIndex++) {
-            const cue = movieDialogueBold
-              ? subtitleSections[sectionIndex]?.find(
-                  (item) => frameIndex >= item.startFrame && frameIndex < item.endFrame,
-                )
-              : undefined,
-              frameName = `${framePrefix}${String(groupFrame).padStart(6, "0")}.png`;
-            drawMovieFrame(ctx, cutNumber, frameIndex + 1, cue?.speaker);
+            const frameName = `${framePrefix}${String(groupFrame).padStart(6, "0")}.png`;
+            await prepareMovieFrame(media,mediaCuts[sectionIndex].globalStart+frameIndex);
+          drawMoviePreview(ctx, {media,frame:mediaCuts[sectionIndex].globalStart+frameIndex,cuts:mediaCuts,speakerColors,subtitleSections,showCutNumber:movieShowCutNumber,showTimecode:movieShowTimecode,dialogueBold:movieDialogueBold,showDialogueBoard:movieShowDialogueBoard,showSubtitles:movieShowSubtitles});
             const png = await new Promise<Blob>((resolve, reject) =>
               canvas.toBlob(
                 (blob) => (blob ? resolve(blob) : reject(new Error("画像生成に失敗しました。"))),
@@ -3137,6 +3175,7 @@ export default function Home() {
     }
   };
   const exportMovieZip = async (name: string) => {
+    await prepareMediaImages(media);
     if (
       typeof VideoEncoder === "undefined" ||
       typeof AudioEncoder === "undefined" ||
@@ -3159,8 +3198,7 @@ export default function Home() {
           ),
         )
       ).find((result) => result.supported)?.config;
-    if (!videoConfig)
-      throw new Error("この端末ではH.264エンコーダーを利用できません。");
+    if (!videoConfig) return exportMovieZipWithFfmpeg(name);
     const audioSampleRate = 48000,
       audioConfig: AudioEncoderConfig = {
         codec: "mp4a.40.2",
@@ -3169,11 +3207,10 @@ export default function Home() {
         bitrate: 128000,
       },
       audioSupport = await AudioEncoder.isConfigSupported(audioConfig);
-    if (!audioSupport.supported)
-      throw new Error("この端末ではAACエンコーダーを利用できません。");
+    if (!audioSupport.supported) return exportMovieZipWithFfmpeg(name);
     const { sampleRate, pcmSections, subtitleSections } = movieIncludeAudio
         ? await renderVoicevoxPcmSections()
-        : renderSilentMovieSections(),
+        : renderSilentMovieSections(true),
       zip = new JSZip(),
       canvas = document.createElement("canvas");
     canvas.width = 1920;
@@ -3243,17 +3280,14 @@ export default function Home() {
       };
       let groupFrame = 0;
       for (const sectionIndex of group.indexes) {
-        const section = sections[sectionIndex], cutNumber = xdtsCut(section.name);
+        const section = sections[sectionIndex];
         for (let frameIndex = 0; frameIndex < section.frames; frameIndex++) {
           setBusy(
             `MP4映像を生成中… ${outputName}（${groupIndex + 1} / ${movieGroups.length}）`,
           );
-          const cue = movieDialogueBold
-            ? subtitleSections[sectionIndex]?.find(
-                (item) => frameIndex >= item.startFrame && frameIndex < item.endFrame,
-              )
-            : undefined;
-          drawMovieFrame(ctx, cutNumber, frameIndex + 1, cue?.speaker);
+
+          await prepareMovieFrame(media,mediaCuts[sectionIndex].globalStart+frameIndex);
+          drawMoviePreview(ctx, {media,frame:mediaCuts[sectionIndex].globalStart+frameIndex,cuts:mediaCuts,speakerColors,subtitleSections,showCutNumber:movieShowCutNumber,showTimecode:movieShowTimecode,dialogueBold:movieDialogueBold,showDialogueBoard:movieShowDialogueBoard,showSubtitles:movieShowSubtitles});
         const frame = new VideoFrame(canvas, {
           timestamp: Math.round((groupFrame / FPS) * 1_000_000),
           duration: Math.round(1_000_000 / FPS),
@@ -3321,7 +3355,6 @@ export default function Home() {
     setBusy("");
   };
   const openExport = (kind: ExportKind) => {
-    setMenu(false);
     setExportKind(kind);
     setExportName(
       kind === "project"
@@ -3389,8 +3422,225 @@ export default function Home() {
     }
   };
 
+  const captureDialogueStarts = () => {
+    const starts:Record<string,number>={...media.dialogueStarts};
+    const measured=measuredDialogueRef.current;
+    const measuredReady=moviePreviewAudio&&measured?.signature===timingSignature;
+    const timingsReady=moviePreviewAudio&&measuredDialogueTiming?.signature===timingSignature;
+    const silent=measuredReady&&timingsReady?null:renderSilentMovieSections();
+    const timings=timingsReady?measuredDialogueTiming!.timings:silent!.dialogueTimings;
+    timings.forEach(cue=>{starts[cue.key]=Math.min(starts[cue.key]??Infinity,cue.startFrame);});
+    const subtitleSections=measuredReady?measured!.subtitleSections:silent!.subtitleSections;
+    subtitleSections.forEach((cues,index)=>cues.forEach(cue=>{if(cue.key)starts[cue.key]=Math.min(starts[cue.key]??Infinity,mediaCuts[index].globalStart+cue.startFrame);}));
+    return starts;
+  };
+  const handleStoryboardTextEdit = (edit: StoryboardTextEdit) => {
+    const cut=mediaCuts.find(item=>item.id===edit.cutId);if(!cut)return;
+    const result=replaceScriptCutText({action,dialogue,sceneText,cuts,sceneDividers,partDividers},cut,edit,captureDialogueStarts(),media.dialogueBoardPositions,media.dialogueDurations);
+    if(!result)return;
+    window.dispatchEvent(new Event('sso:movie-stop'));
+    historyGroupRef.current=null;boundaryRetimeBase.current=null;
+    setAction(result.action);setDialogue(result.dialogue);setSceneText(result.sceneText);
+    setCuts(result.cuts);setSceneDividers(result.sceneDividers);setPartDividers(result.partDividers);
+    updateMedia(current=>({...current,dialogueStarts:result.dialogueStarts,dialogueBoardPositions:result.dialogueBoardPositions,dialogueDurations:result.dialogueDurations}));
+  };
+  const handleTimelineEdit = (edit: TimelineEdit) => {
+    window.dispatchEvent(new Event('sso:movie-stop'));
+    if (edit.type === 'edit-frame') {
+      const cues = moviePreviewAudio && measuredDialogueTiming?.signature === timingSignature
+        ? measuredDialogueTiming.timings : renderSilentMovieSections().dialogueTimings;
+      const next = spliceTimelineFrame(mediaRef.current, mediaCuts, edit.frame, edit.delta, edit.includeDialogue, cues);
+      if (next !== mediaRef.current) {
+        historyGroupRef.current = null;
+        boundaryRetimeBase.current = null;
+        skipNextRetime.current = true;
+        updateMedia(next);
+      }
+      return;
+    }
+    if (edit.type === 'set-dialogue-duration') {
+      historyGroupRef.current = null;
+      updateMedia(current => ({
+        ...current,
+        dialogueDurations: { ...current.dialogueDurations, [edit.key]: Math.max(1, Math.round(edit.duration)) },
+      }));
+      return;
+    }
+    if(edit.type==='split-image'){historyGroupRef.current=null;updateMedia(current=>splitImageClip(current,edit.clipId,edit.frame));return;}
+    if(edit.type==='move-cut') {
+      const moving=mediaCuts.find(cut=>cut.id===edit.cutId);if(!moving)return;
+      const locked=media.clips.some(clip=>(clip.cutGroupId?clip.cutGroupId===moving.id:clip.start<moving.globalStart+moving.frames&&clip.start+clip.duration>moving.globalStart)&&media.layers.find(layer=>layer.id===clip.layerId)?.locked);
+      if(locked)return;
+      const result=reorderScriptCut({action,dialogue,sceneText,firstCutName,firstCutTrimRows:media.firstCutTrimRows,cuts,sceneDividers,partDividers},mediaCuts,edit.cutId,edit.targetIndex);
+      if(!result)return;
+      historyGroupRef.current=null;boundaryRetimeBase.current=null;skipNextRetime.current=true;
+      const next=reorderCutMedia({...mediaRef.current,dialogueStarts:captureDialogueStarts()},mediaCuts,result.orderedIds,result.cutIdMap,result.rowMap);
+      setAction(result.action);setDialogue(result.dialogue);setSceneText(result.sceneText);setFirstCutName(result.firstCutName);setCuts(result.cuts);setSceneDividers(result.sceneDividers);setPartDividers(result.partDividers);
+      setSelectedCutIds(new Set());setEditingDurationId(null);setEditingCutNameId(null);
+      updateMedia({...next,firstCutTrimRows:result.firstCutTrimRows});return;
+    }
+    if(edit.type==='move-cut-images') {
+      updateMedia(current=>moveCutImages(current,mediaCuts,edit.cutId,edit.frame));
+      return;
+    }
+    if(edit.type==='insert-images') {
+      const assets=edit.sourceClip?edit.assets.map(asset=>({...asset,id:crypto.randomUUID(),name:asset.name+' コピー'})):edit.assets;
+      updateMedia(current=>insertTimelineImages(current,mediaCuts,assets,edit.layerId,edit.frame,edit.sourceClip));
+      return;
+    }
+    if(edit.type==='move-dialogue') {
+      const frame=Math.max(0,Math.min(total-1,Math.round(edit.frame))),match=edit.key.match(/^row-(\d+)$/);
+      const destination=mediaCuts.find(c=>frame>=c.globalStart&&frame<c.globalStart+c.frames);
+      const sourceRow=match?Number(match[1]):-1;
+      const row=destination?Math.min(destination.end-1,Math.max(destination.start,Math.floor(destination.start+(destination.end-destination.start)*(frame-destination.globalStart)/Math.max(1,destination.frames)))):sourceRow;
+      if(sourceRow>=0&&row>=0&&row!==sourceRow&&dialogueLines[sourceRow]?.trim()) {
+        const body=dialogueLines[sourceRow],rows=[...dialogueLines],left=[...actionLines];rows[sourceRow]='';
+        const insert=!!rows[row]?.trim();
+        if(insert){rows.splice(row,0,body);while(left.length<row)left.push('');left.splice(row,0,'');}
+        else {while(rows.length<=row)rows.push('');rows[row]=body;}
+        const starts:Record<string,number>={};
+        (moviePreviewAudio&&measuredDialogueRef.current?.signature===timingSignature?measuredDialogueRef.current.subtitleSections:renderSilentMovieSections().subtitleSections).forEach((cues,cutIndex)=>cues.forEach(cue=>{
+          if(!cue.key)return;const found=cue.key.match(/^row-(\d+)$/);let key=cue.key;
+          if(found){const oldRow=Number(found[1]);key='row-'+(oldRow===sourceRow?row:oldRow+(insert&&oldRow>=row?1:0));}
+          starts[key]=Math.min(starts[key]??Infinity,cue.key===edit.key?frame:mediaCuts[cutIndex].globalStart+cue.startFrame);
+        }));
+        setDialogue(rows.join('\n'));if(insert){setAction(left.join('\n'));setCuts(value=>value.map(c=>c.line>row||(c.line===row&&c.id!==destination?.id)?{...c,line:c.line+1}:c));setSceneDividers(value=>value.map(c=>c.line>=row?{...c,line:c.line+1}:c));setPartDividers(value=>value.map(c=>c.line>=row?{...c,line:c.line+1}:c));}
+        skipNextRetime.current=true;
+        updateMedia(current=>({...current,dialogueStarts:starts,dialogueBoardPositions:remapDialogueRows(current.dialogueBoardPositions, oldRow => oldRow === sourceRow ? row : oldRow + Number(insert && oldRow >= row)),dialogueDurations:remapDialogueRows(current.dialogueDurations, oldRow => oldRow === sourceRow ? row : oldRow + Number(insert && oldRow >= row)),cutDurations:Object.fromEntries(mediaCuts.map(c=>[c.id,c.frames]))}));
+      } else updateMedia(current=>({...current,dialogueStarts:{...current.dialogueStarts,[edit.key]:frame}}));
+      return;
+    }
+    if(edit.type==='set-duration') {
+      updateMedia(current=>({...current,cutDurations:{...current.cutDurations,[edit.cutId]:Math.max(1,Math.round(edit.frames))}}));return;
+    }
+    if(edit.type==='move-boundary') {
+      // Always retime from the start of this drag so one-frame moves cannot accumulate rounding errors.
+      if(!edit.gestureId||boundaryRetimeBase.current?.id!==edit.gestureId)boundaryRetimeBase.current={id:edit.gestureId??'',cuts:mediaCuts,media:{...mediaRef.current,dialogueStarts:captureDialogueStarts()}};
+      const baseline=boundaryRetimeBase.current!;
+      const index=baseline.cuts.findIndex(c=>c.id===edit.cutId),cut=baseline.cuts[index];if(!cut)return;
+      const next=baseline.cuts[index+1],end=Math.max(cut.globalStart+1,Math.min(next?next.globalStart+next.frames-1:Number.MAX_SAFE_INTEGER,Math.round(edit.frame)));
+      const durations={...baseline.media.cutDurations,[cut.id]:end-cut.globalStart};
+      if(next)durations[next.id]=next.globalStart+next.frames-end;
+      const timed=retimeMedia(baseline.media,baseline.cuts,cutsWithDurations(baseline.cuts,durations));
+      skipNextRetime.current=true;
+      updateMedia(current=>({...current,cutDurations:durations,clips:timed.clips,dialogueStarts:timed.dialogueStarts,cutImageStarts:timed.cutImageStarts,cutCameras:timed.cutCameras,layerCameras:timed.layerCameras,previewFrame:timed.previewFrame}));return;
+    }
+    const frame=Math.round(edit.frame),index=mediaCuts.findIndex(c=>frame>c.globalStart&&frame<c.globalStart+c.frames);
+    if(index<0)return;
+    historyGroupRef.current=null;
+    const current=mediaCuts[index],newId=crypto.randomUUID();
+    let row=Math.round(current.start+(current.end-current.start)*(frame-current.globalStart)/Math.max(1,current.frames));
+    let nextCuts=cuts.map(c=>({...c})),nextAction=action,nextDialogue=dialogue;
+    const insert=row<=current.start||row>=current.end;
+    if(insert) {
+      row=Math.min(lines,Math.max(current.start+1,row));
+      const add=(text:string)=>{const rows=text.split('\n');while(rows.length<row)rows.push('');rows.splice(row,0,'');return rows.join('\n');};
+      nextAction=add(action);nextDialogue=add(dialogue);
+      nextCuts=nextCuts.map(c=>c.line>=row?{...c,line:c.line+1}:c);
+      setAction(nextAction);setDialogue(nextDialogue);
+      setSceneDividers(value=>value.map(c=>c.line>=row?{...c,line:c.line+1}:c));
+      setPartDividers(value=>value.map(c=>c.line>=row?{...c,line:c.line+1}:c));
+    }
+    nextCuts.push({id:newId,name:'',line:row,trimRows:0});
+    nextCuts.sort((a,b)=>a.line-b.line);nextCuts=nextCuts.map((c,i)=>({...c,name:String(i+2)}));
+    const starts:Record<string,number>={};
+    renderSilentMovieSections().subtitleSections.forEach((cues,cutIndex)=>cues.forEach(cue=>{if(!cue.key)return;const match=cue.key.match(/^row-(\d+)$/);const key=match&&insert&&Number(match[1])>=row?'row-'+(Number(match[1])+1):cue.key; starts[key]=Math.min(starts[key]??Infinity,mediaCuts[cutIndex].globalStart+cue.startFrame);}));
+    skipNextRetime.current=true;
+    setFirstCutName('1');setCuts(nextCuts);
+    updateMedia(value=>({...splitMediaAtCut(value,mediaCuts,frame,newId),dialogueStarts:starts,dialogueBoardPositions:insert ? remapDialogueRows(value.dialogueBoardPositions, oldRow => oldRow >= row ? oldRow + 1 : oldRow) : value.dialogueBoardPositions,dialogueDurations:insert ? remapDialogueRows(value.dialogueDurations, oldRow => oldRow >= row ? oldRow + 1 : oldRow) : value.dialogueDurations,cutDurations:{...value.cutDurations,[current.id]:frame-current.globalStart,[newId]:current.globalStart+current.frames-frame}}));
+  };
+  const alignDurations = () => updateMedia(current=>({...current,cutDurations:Object.fromEntries(mediaCuts.map(cut=>[cut.id,Math.max(6,roundToSix(cut.frames))]))}));
+
+  const updateDrawing = (target: DrawingTarget, asset: MediaAsset) => {
+    updateMedia(current => {
+      const existing=target.clipId?current.clips.find(clip=>clip.id===target.clipId):current.clips.find(clip=>clip.assetId===asset.id);
+      if(current.assets.find(item=>item.id===(target.assetId??existing?.assetId))?.kind==='video')return current;
+      // A stale editor callback must not recreate a clip that the user just removed.
+      if(target.clipId&&!existing)return current;
+      const assets=current.assets.some(item=>item.id===asset.id)?current.assets.map(item=>item.id===asset.id?asset:item):[...current.assets,asset];
+      if(target.panelId)return {...current,assets,panels:current.panels.map(panel=>panel.id===target.panelId?{...panel,assetIds:target.assetId?panel.assetIds:[...panel.assetIds,asset.id]}:panel)};
+      if(existing)return {...current,assets,clips:existing.assetId===asset.id?current.clips:current.clips.map(clip=>clip.id===existing.id?{...clip,assetId:asset.id}:clip)};
+      return insertTimelineImages(current,mediaCuts,[asset],target.layerId??current.layers[0].id,target.frame??current.previewFrame);
+    });
+  };
+  const saveDrawing = (asset: MediaAsset) => {
+    if(drawingTarget)updateDrawing(drawingTarget,asset);
+    setDrawingTarget(null);
+  };
+  const handleDesktopHistory = (event: React.KeyboardEvent | KeyboardEvent) => {
+    const target=eventElement(event);
+    if (drawingTarget || (target?.closest('[data-drawing-inline]') && !target.closest('[data-drawing-camera-active="true"]'))) return;
+    handleHistoryKeyDown(event);
+  };
+  useEffect(()=>{
+    const listener=(event:KeyboardEvent)=>{
+      if(eventElement(event)?.closest('main.app-shell'))return;
+      handleDesktopHistory(event);
+    };
+    window.addEventListener('keydown',listener);
+    return ()=>window.removeEventListener('keydown',listener);
+  });
+  const [hideStructure, setHideStructure] = useState(false);
+  useEffect(()=>{
+    // Keep both text columns usable on portrait tablets and in split view.
+    const narrow = matchMedia('(max-width:900px)');
+    const sync = ()=>setHideStructure(narrow.matches);
+    sync(); narrow.addEventListener('change',sync);
+    return ()=>narrow.removeEventListener('change',sync);
+  },[]);
+  const [menu, setMenu] = useState<'file'|'export'|null>(null);
+  const relinkInput = useRef<HTMLInputElement>(null);
+  const relinkTarget = useRef<MediaAsset | null>(null);
+  const videos = media.assets.filter(asset => asset.kind==='video' && media.clips.some(clip=>clip.assetId===asset.id));
+  const missingLinks = videos.filter(asset => !hasVideoLink(asset)).length;
+  async function relinkVideo(file?: File) {
+    const target = relinkTarget.current;
+    if (!file || !target) return;
+    window.dispatchEvent(new Event('sso:movie-stop'));
+    try {
+      const next = await videoFileToAsset(file);
+      updateMedia(current=>({...current,assets:current.assets.map(asset=>
+        asset.kind==='video' && asset.linkPath===target.linkPath ? {...next,id:asset.id} : asset)}));
+      window.dispatchEvent(new Event('sso:video-linked'));
+    } catch(error) {
+      window.alert(error instanceof Error ? error.message : '動画を開けませんでした。');
+    }
+  }
+  const menuBar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const outside = (e: Event) => { if (!menuBar.current?.contains(e.target as Node)) setMenu(null); };
+    function shortcut(e: KeyboardEvent) {
+      if (e.key === 'Escape') setMenu(null);
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.isComposing || e.repeat || e.defaultPrevented) return;
+      if (document.querySelector('.modal-backdrop,.busy')) return;
+      const key = e.key.toLowerCase();
+      if (key !== 's' && key !== 'o') return;
+      e.preventDefault();
+      setMenu(null);
+      if (key === 's') openExport('project');
+      else fileRef.current?.click();
+    }
+    document.addEventListener('pointerdown', outside);
+    window.addEventListener('keydown', shortcut);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      window.removeEventListener('keydown', shortcut);
+    };
+  });
+  const clearDrag = () => {
+    setDragId(null); setResizeId(null); setSceneDragId(null); setPartDragId(null);
+    setSceneWidthDragging(false); setSplitDragging(false);
+  };
+  const storyboardRowHeight=Math.max(storyBlockHeight,Math.ceil(storyFontSize*1.55)+32);
+  const storyboardExportPixels=(80+(storyShowCut?Math.max(92,storyFontSize*3.6):0)+storyboardImageColumnWidth(storyboardRowHeight)+storyBlockWidth*(includeAction?2:1)+(storyShowDuration?Math.max(124,storyFontSize*5):0))*(176+storyboardRowHeight*gridCount);
+  const silentPreview=useMemo(()=>renderSilentMovieSections(),[sections,dialogue,cps,media.dialogueStarts,media.dialogueDurations]);
+  const silentPreviewCues=silentPreview.subtitleSections;
+  const overflowRanges=useMemo(()=>dialogueOverflowRanges(dialogue,mediaCuts,moviePreviewAudio&&measuredDialogueTiming?.signature===timingSignature?measuredDialogueTiming.timings:silentPreview.dialogueTimings,text=>readingFrames(text,cps)),[dialogue,mediaCuts,moviePreviewAudio,measuredDialogueTiming,timingSignature,silentPreview.dialogueTimings,cps]);
+  const highlightedDialogue=useMemo(()=>{let offset=0;const nodes=[];for(const range of overflowRanges){nodes.push(<span key={'text-'+offset}>{dialogue.slice(offset,range.start)}</span>);nodes.push(<span className="dialogue-overflow-chars" data-dialogue-overflow-row={range.row} data-start={range.start} data-end={range.end} key={'overflow-'+range.start}>{dialogue.slice(range.start,range.end)}</span>);offset=range.end;}nodes.push(<span key={'text-'+offset}>{dialogue.slice(offset)}</span>);return nodes;},[dialogue,overflowRanges]);
+
   return (
     <main
+      data-mode={media.mode}
       className="app-shell"
       style={
         {
@@ -3405,22 +3655,16 @@ export default function Home() {
         resizeSceneColumn(e);
         resizeColumns(e);
       }}
-      onPointerUp={() => {
-        setDragId(null);
-        setResizeId(null);
-        setSceneDragId(null);
-        setPartDragId(null);
-        setSceneWidthDragging(false);
-        setSplitDragging(false);
-      }}
-      onKeyDownCapture={handleHistoryKeyDown}
+      onPointerUp={clearDrag}
+      onPointerCancel={clearDrag}
+      onKeyDownCapture={handleDesktopHistory}
       onDragEnter={(e) => {
-        if (hasDraggedFiles(e)) {
+        if (media.mode === "scenario" && hasDraggedFiles(e)) {
           e.preventDefault();
           setFileDragActive(true);
         }
       }}
-      onDragOver={handleFileDragOver}
+      onDragOver={event=>{if(media.mode==='scenario')handleFileDragOver(event);}}
       onDragLeave={(e) => {
         if (
           hasDraggedFiles(e) &&
@@ -3428,7 +3672,7 @@ export default function Home() {
         )
           setFileDragActive(false);
       }}
-      onDrop={handleFileDrop}
+      onDrop={event=>{if(media.mode==='scenario')handleFileDrop(event);}}
     >
       {fileDragActive && (
         <div className="file-drop-overlay" aria-hidden="true">
@@ -3438,82 +3682,42 @@ export default function Home() {
           </div>
         </div>
       )}
-      <header className="topbar">
-        <div className="brand">
-          <span className="mark">SC</span>
-          <div>
-            <b>Storyboard Script Organizer</b>
-            <small>WEB EDITION · v0.48 LIGHT BASE</small>
-          </div>
+      <header className="desktop-modebar">
+        <div className="web-menu-bar" ref={menuBar}>
+          <button aria-expanded={menu==='file'} onClick={()=>setMenu(menu==='file'?null:'file')}>ファイル{missingLinks>0?'（再リンク '+missingLinks+'）':''} ▾</button>
+          <input hidden ref={relinkInput} type="file" accept="video/*,.mov,.mkv,.avi" onChange={event=>{
+            void relinkVideo(event.target.files?.[0]); event.target.value='';
+          }}/>
+          <button aria-expanded={menu==='export'} onClick={()=>setMenu(menu==='export'?null:'export')}>保存・書き出し ▾</button>
+          <button aria-label="元に戻す" title="元に戻す" onClick={()=>applyHistory(historyIndexRef.current-1)}>↶</button>
+          <button aria-label="やり直す" title="やり直す" onClick={()=>applyHistory(historyIndexRef.current+1)}>↷</button>
+          {menu && <div className="web-menu" onClick={()=>setMenu(null)}>
+            {menu==='file' ? <>
+              <button onClick={()=>fileRef.current?.click()}>読み込む…</button>
+              {videos.map(asset=><button key={asset.id} onClick={()=>{
+                relinkTarget.current=asset; relinkInput.current?.click();
+              }}>{hasVideoLink(asset)?'動画を差し替え':'動画を再リンク'} · {asset.name}</button>)}
+              <button onClick={()=>setImportSettingsOpen(true)}>読み込み設定…</button>
+              <button onClick={()=>openExport('project')}>作業データを保存…</button>
+              <button onClick={()=>setPlaybackOpen(true)}>音声・再生設定…</button>
+              <button onClick={()=>media.mode==='movie'?window.dispatchEvent(new Event('sso:movie-play')):void toggleSpeech()}>再生・停止</button>
+              <a href={(process.env.NEXT_PUBLIC_BASE_PATH??'')+'/THIRD_PARTY_LICENSES.md'} target="_blank" rel="noopener noreferrer">第三者ライセンス</a>
+            </> : exportOptions.map(([kind,label])=><button key={kind} onClick={()=>openExport(kind)}>{label}</button>)}
+          </div>}
         </div>
-        <nav>
-          <button
-            title="TXT・Word・PDF・SSP JSONを読み込む（ドラッグ＆ドロップ対応）"
-            onClick={() => fileRef.current?.click()}
-          >
-            読み込む
-          </button>
-          <button onClick={() => setImportSettingsOpen(true)}>
-            読み込み設定
-          </button>
-          <button className="primary" onClick={() => setMenu(!menu)}>
-            保存・書き出し
-          </button>
-          {menu && (
-            <div className="export-menu">
-              <b>保存・書き出し</b>
-              <button onClick={() => openExport("project")}>
-                作業データ（SSP JSON）
-              </button>
-              <button onClick={() => openExport("pdf")}>
-                台本（縦書きPDF）
-              </button>
-              <button onClick={() => openExport("xdts")}>
-                XDTS＋セリフボールド（ZIP）
-              </button>
-              <button onClick={() => openExport("storyboard")}>
-                コンテ用画像（ZIP）
-              </button>
-              <button onClick={() => openExport("storyboardSheet")}>
-                コンテ用スプレッドシート（XLSX / CSV）
-              </button>
-              <button onClick={() => openExport("srt")}>
-                DaVinci Resolve字幕（SRT）
-              </button>
-              <button onClick={() => openExport("voicevox")}>
-                VOICEVOX台本（CSV）
-              </button>
-              <button onClick={() => openExport("wav")}>
-                VOICEVOX音声（WAV）
-              </button>
-              <button onClick={() => openExport("movie")}>
-                カット別ムービー（MP4 ZIP）
-              </button>
-              <button onClick={() => openExport("spreadsheet")}>
-                スプレッドシート（XLSX / CSV）
-              </button>
-              <button onClick={() => openExport("blender")}>
-                Blender向け カメラ情報
-              </button>
-            </div>
-          )}
+        <nav className="desktop-mode-tabs" role="tablist" aria-label="編集モード">
+          {([['scenario','シナリオモード'],['storyboard','コンテモード'],['movie','ムービーモード']] as const).map(([value,label])=><button key={value} role="tab" aria-selected={media.mode===value} onClick={()=>setMedia(current=>({...current,mode:value}))}>{label}</button>)}
         </nav>
-        <input
-          ref={fileRef}
-          hidden
-          type="file"
-          accept=".txt,.md,.json,.ssp.json,.docx,.pdf"
-          onChange={(e) => {
-            void importFile(e.target.files?.[0]);
-            e.currentTarget.value = "";
-          }}
-        />
+        {media.mode==='movie'&&<label className="desktop-workspace-lock" title="チェックすると現在の配置を保存して固定します。起動時はオフです。"><input type="checkbox" checked={workspaceLocked} onChange={event=>setWorkspaceLocked(event.target.checked)} />ワークスペースを固定</label>}
+        <span className="desktop-mode-summary">{sections.length} カット · {runtime(total)} · 24fps</span>
+        <input ref={fileRef} hidden type="file" accept=".txt,.md,.json,.ssp.json,.docx,.pdf" onChange={event=>{void importFile(event.target.files?.[0]);event.currentTarget.value='';}} />
       </header>
       <section className="controlbar">
         <div className="structure-tabs control-structure-tabs" role="tablist" aria-label="シーン・パート表示">
-          <button className={structureView === "scene" ? "active" : ""} onClick={() => setStructureView("scene")}>パート</button>
-          <button className={structureView === "part" ? "active" : ""} onClick={() => setStructureView("part")}>シーン</button>
-          <button className={structureView === "both" ? "active" : ""} onClick={() => setStructureView("both")}>同時</button>
+          <button aria-pressed={hideStructure} className={hideStructure?'active':''} onClick={()=>setHideStructure(value=>!value)}>本文のみ</button>
+          <button className={!hideStructure && structureView === "scene" ? "active" : ""} onClick={() => {setHideStructure(false); setStructureView("scene");}}>パート</button>
+          <button className={!hideStructure && structureView === "part" ? "active" : ""} onClick={() => {setHideStructure(false); setStructureView("part");}}>シーン</button>
+          <button className={!hideStructure && structureView === "both" ? "active" : ""} onClick={() => {setHideStructure(false); setStructureView("both");}}>同時</button>
         </div>
         <div className="summary">
           <strong>{sections.length}</strong>
@@ -3525,6 +3729,14 @@ export default function Home() {
             }} />
             番号を正規化
           </label>
+          <button disabled={!cuts.some(c=>selectedCutIds.has(c.id))} onClick={()=>{
+            const cut=cuts.find(c=>selectedCutIds.has(c.id));
+            if(cut)startDurationEdit(cut,sections.find(section=>section.end===cut.line)?.frames??0);
+          }}>尺を編集</button>
+          <button disabled={!cuts.some(c=>selectedCutIds.has(c.id))} onClick={()=>{
+            setCuts(current=>current.filter(c=>!selectedCutIds.has(c.id))); setSelectedCutIds(new Set());
+          }}>選択した区切りを削除</button>
+          <button onClick={alignDurations} title="各カットの尺を6コマ単位で切り上げます（24fps）">尺をそろえる</button>
           <i />
           <strong>
             {formatDisplayedDuration(total)}
@@ -3589,7 +3801,11 @@ export default function Home() {
           {timecode(playbackCutFrame)} / {timecode(playbackSection?.frames ?? 0)}
         </span>
       </section>
+      {media.mode==='storyboard' && <StoryboardMode cuts={mediaCuts} media={media} onChange={updateMedia} onDraw={setDrawingTarget} onTimelineEdit={handleTimelineEdit} onEditText={handleStoryboardTextEdit} textByCut={storyboardTextByCut} layoutOptions={{fontSize:storyFontSize,showCut:storyShowCut,showDuration:storyShowDuration,includeAction,blockWidth:storyBlockWidth,blockHeight:storyBlockHeight}} />}
+      {media.mode==='movie' && <MovieMode workspaceLocked={workspaceLocked} onProjectHistory={direction=>applyHistory(historyIndexRef.current+direction)} cuts={mediaCuts} media={media} onChange={updateMedia} onDraw={setDrawingTarget} onDrawingChange={updateDrawing} onTimelineEdit={handleTimelineEdit} onRenderAudio={async()=>moviePreviewAudio?await renderVoicevoxPcmSections():renderSilentMovieSections()} subtitleSections={silentPreviewCues} audioEnabled={moviePreviewAudio} onAudioEnabledChange={setMoviePreviewAudio} audioSettingsKey={JSON.stringify({voicevoxUrl,voicevoxSpeakerStyles,speakerPitch,playbackRate,syncPlaybackRate,cps,dialogueStarts:media.dialogueStarts})} speakerColors={speakerColors} showCutNumber={movieShowCutNumber} showTimecode={movieShowTimecode} dialogueBold={movieDialogueBold} showDialogueBoard={movieShowDialogueBoard} showSubtitles={movieShowSubtitles} onOverlayVisibilityChange={patch=>{if(patch.showDialogueBoard!==undefined)setMovieShowDialogueBoard(patch.showDialogueBoard);if(patch.showSubtitles!==undefined)setMovieShowSubtitles(patch.showSubtitles);if(patch.showCutNumber!==undefined)setMovieShowCutNumber(patch.showCutNumber);if(patch.showTimecode!==undefined)setMovieShowTimecode(patch.showTimecode);}} />}
       <section
+        hidden={media.mode!=='scenario'}
+        data-text-only={hideStructure}
         ref={workspaceRef}
         className={`workspace ${dragId || resizeId || sceneDragId || partDragId || sceneWidthDragging || splitDragging ? "is-dragging" : ""}`}
         style={
@@ -3629,6 +3845,7 @@ export default function Home() {
         >
           <div className="panel-head">
             <b>パート</b>
+            <button className="web-divider-add" aria-label="パートを追加" onClick={()=>addSceneDivider(nextDividerLine(sceneDividers))}>＋</button>
           </div>
           <div className="scene-tints" aria-hidden="true">
             {sceneDividers.map((divider, index) => {
@@ -3723,6 +3940,7 @@ export default function Home() {
               </button>
               <input
                 type="color"
+                onPointerDown={e=>e.stopPropagation()}
                 value={divider.color}
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) =>
@@ -3763,6 +3981,7 @@ export default function Home() {
         >
           <div className="panel-head">
             <b>シーン</b>
+            <button className="web-divider-add" aria-label="シーンを追加" onClick={()=>addPartDivider(nextDividerLine(partDividers))}>＋</button>
           </div>
           <div className="scene-tints" aria-hidden="true">
             {partDividers.map((divider, index) => {
@@ -3854,6 +4073,7 @@ export default function Home() {
               </button>
               <input
                 type="color"
+                onPointerDown={e=>e.stopPropagation()}
                 value={divider.color}
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) =>
@@ -3987,13 +4207,15 @@ export default function Home() {
           ))}
         </div>
         <div className="editor-panel dialogue">
+          <div className="dialogue-color-overlay" aria-hidden="true"><pre style={{transform:`translate(${-dialogueScroll.left}px,${-dialogueScroll.top}px)`}}>{highlightedDialogue}{"\n"}</pre></div>
           <div className="panel-head">
             <b>セリフ</b>
             <span>DIALOGUE · [話者]セリフ</span>
           </div>
           <textarea
             ref={dialogueRef}
-            className={speaking ? "speech-active" : undefined}
+            className={speaking ? "speech-active dialogue-highlighted" : "dialogue-highlighted"}
+            onScroll={event=>setDialogueScroll({top:event.currentTarget.scrollTop,left:event.currentTarget.scrollLeft})}
             wrap="off"
             spellCheck={false}
             value={dialogue}
@@ -4124,16 +4346,13 @@ export default function Home() {
         >
           <div className="cut-overlay-rule" />
           <div className="cut-overlay-controls">
-            <span className="duration-handle final-duration">
-              最終{" "}
-              {formatDisplayedDuration(sections.at(-1)?.frames ?? 0)}
-            </span>
+            <button className="duration-handle final-duration" title="最終カットの尺を編集" onClick={()=>{ const value=window.prompt('最終カットの尺（秒+コマ）',plus(sections.at(-1)?.frames??0)); if(value!==null){const frames=parseDurationFrames(value);if(frames!==null&&Number.isSafeInteger(frames))handleTimelineEdit({type:'set-duration',cutId:mediaCuts.at(-1)!.id,frames:Math.max(1,frames)});} }}>最終 {formatDisplayedDuration(sections.at(-1)?.frames ?? 0)}</button>
           </div>
         </div>
       </section>
       <footer>
         <span className="ready-dot" />
-        {busy || "カット番号／区切りバーはドラッグで移動できます"}
+        {busy || (media.mode==='scenario'?'カット番号／区切りバーはドラッグで移動できます':media.mode==='storyboard'?'ムービーの合成画像を表示 · 見出しタブをドラッグして列順変更':'画像をレイヤーへ配置 · 両端で長さ変更 · カメラはキーフレームで補間')}
       </footer>
       {exportKind && (
         <div
@@ -4210,33 +4429,8 @@ export default function Home() {
                     VOICEVOXへ接続せず、無音で書き出します。セリフボールドは台本の尺計算に合わせて表示できます。
                   </p>
                 )}
-                <div className="export-unit-options" role="group" aria-label="ムービーに表示する情報">
-                  <label className="check">
-                    <input
-                      type="checkbox"
-                      checked={movieShowCutNumber}
-                      onChange={(e) => setMovieShowCutNumber(e.target.checked)}
-                    />
-                    カットナンバー
-                  </label>
-                  <label className="check">
-                    <input
-                      type="checkbox"
-                      checked={movieShowTimecode}
-                      onChange={(e) => setMovieShowTimecode(e.target.checked)}
-                    />
-                    タイムコード
-                  </label>
-                  <label className="check">
-                    <input
-                      type="checkbox"
-                      checked={movieDialogueBold}
-                      onChange={(e) => setMovieDialogueBold(e.target.checked)}
-                    />
-                    セリフボールド
-                  </label>
-                </div>
-                {movieDialogueBold && (
+                <p className="setting-help">表示項目はムービー画面の「表示設定」でまとめて変更できます。書き出しにも同じ設定を使います。</p>
+                {movieShowDialogueBoard && (
                   <div className="color-settings">
                     <b>話者別セリフボールドの色</b>
                     {speakers.map((speaker, index) => (
@@ -4258,7 +4452,7 @@ export default function Home() {
                     ))}
                   </div>
                 )}
-                {movieDialogueBold && (
+                {movieShowDialogueBoard && (
                   <p className="setting-help">
                     {movieIncludeAudio
                       ? "VOICEVOX音声の発話中だけ、画面中央より少し左下に表示します。"
@@ -4342,13 +4536,13 @@ export default function Home() {
                 {exportKind === "storyboardSheet" && (
                   <label>ファイル形式
                     <select value={spreadsheetFormat} onChange={(e) => setSpreadsheetFormat(e.target.value as "xlsx" | "csv")}>
-                      <option value="xlsx">XLSX（画像用空欄付きコンテ表）</option>
+                      <option value="xlsx">XLSX（画像入りコンテ表）</option>
                       <option value="csv">CSV（コンテ表のデータ）</option>
                     </select>
                   </label>
                 )}
                 <div className="story-size-settings">
-                  <label>1ブロックの横幅（px）
+                  <label>文字欄の横幅（px）
                     <input type="number" min="100" max="1200" value={storyBlockWidth} onChange={(e) => setStoryBlockWidth(Math.max(100, Math.min(1200, Math.round(+e.target.value))))} />
                   </label>
                   <label>1ブロックの高さ（px）
@@ -4374,32 +4568,21 @@ export default function Home() {
                   />
                   ト書きを表示
                 </label>
-                {exportKind === "storyboard" && <label>
-                  1画像のブロック数（縦方向）
-                  <input
-                    type="number"
-                    min="1"
-                    max="20"
-                    value={gridCount}
-                    onChange={(e) =>
-                      setGridCount(Math.max(1, Math.min(20, Math.round(+e.target.value))))
-                    }
-                  />
-                </label>}
-                <p className="setting-help">
-                  {exportKind === "storyboard"
-                    ? `1画像：${180 + storyBlockWidth * (includeAction ? 2 : 1)} × ${130 + storyBlockHeight * gridCount}px。ト書きはセリフの左に配置します。長いカットは複数ブロック・画像に続けて配置します。`
-                    : "1カット1行で、画像を貼る空欄とセリフ・備考を用意します。XLSXはブロックサイズを列幅・行高へ、文字サイズをポイントへ換算します（行高はExcelの上限409ptまで）。CSVはレイアウト・文字サイズを保持しません。"}
-                </p>
+                <label>1ページのマス数
+                  <select aria-label="1ページのマス数" value={gridCount} onChange={event=>setGridCount(Number(event.target.value))}>
+                    <option value={5}>5マス</option><option value={6}>6マス</option>
+                  </select>
+                </label>
+                <p className="setting-help">画像欄の幅は高さと16:9に合わせて自動調整します。コンテモードの列順・画像・空白マスをそのまま書き出します。空白マスはカット数に含めず、画像欄の中央に縦線を引きます。長文・複数画像は続きのマスに配置します。</p>
                 {exportKind === "storyboard" && storyBlockHeight < Math.ceil(storyFontSize * 1.55) + 36 && <p className="setting-help">文字が入るように、ブロックの高さを{Math.ceil(storyFontSize * 1.55) + 36}px以上にしてください。</p>}
-                {exportKind === "storyboard" && (180 + storyBlockWidth * (includeAction ? 2 : 1)) * (130 + storyBlockHeight * gridCount) > 32000000 && <p className="setting-help">画像が大きすぎます。ブロックサイズかブロック数を減らしてください。</p>}
+                {exportKind === "storyboard" && storyboardExportPixels > 64000000 && <p className="setting-help">画像が大きすぎます。ブロックサイズかブロック数を減らしてください。</p>}
               </div>
             )}
             <div className="dialog-actions">
               <button onClick={() => setExportKind(null)}>キャンセル</button>
               <button
                 className="confirm"
-                disabled={!exportName.trim() || (exportKind === "storyboard" && (storyBlockHeight < Math.ceil(storyFontSize * 1.55) + 36 || (180 + storyBlockWidth * (includeAction ? 2 : 1)) * (130 + storyBlockHeight * gridCount) > 32000000))}
+                disabled={!exportName.trim() || (exportKind === "storyboard" && (storyBlockHeight < Math.ceil(storyFontSize * 1.55) + 36 || storyboardExportPixels > 64000000))}
                 onClick={runExport}
               >
                 書き出す
@@ -4725,13 +4908,13 @@ export default function Home() {
               </li>
               <li>
                 <b>Allow Origin</b> に
-                <code>https://koji2make20.github.io</code>
+                <code>{window.location.origin}</code>
                 を入力します。
               </li>
             </ol>
             <p className="setting-help">
-              設定後はVOICEVOXを完全に終了して再起動し、この画面の「接続確認」を押してください。URL末尾の
-              /Storyborad-script-Organaizer/ は入力しません。
+              設定後はVOICEVOXを完全に終了して再起動し、この画面の「接続確認」を押してください。
+              Allow Originには、上記のアドレスだけを入力します。
             </p>
             <div className="dialog-actions">
               <button
@@ -4744,6 +4927,7 @@ export default function Home() {
           </section>
         </div>
       )}
+      {drawingTarget && <DrawingDialog asset={media.assets.find(asset=>asset.id===drawingTarget.assetId)} onClose={()=>setDrawingTarget(null)} onSave={saveDrawing} />}
       {busy && (
         <div className="busy">
           <div />

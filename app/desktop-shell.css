@@ -1,0 +1,20 @@
+.desktop-modebar { flex: 0 0 42px; display:flex; align-items:center; justify-content:space-between; padding:4px 18px; background:#fff; border-bottom:1px solid #d8d4cc; gap:16px; }
+.desktop-mode-tabs { display:flex; align-items:stretch; gap:4px; height:32px; }
+.desktop-mode-tabs button { min-width:112px; padding:4px 20px; background:transparent; border:1px solid transparent; color:#5b686b; font-weight:600; border-radius:5px; }
+.desktop-mode-tabs button[aria-selected=true] { background:#173f52; color:#fff; }
+.desktop-mode-tabs button:hover:not([aria-selected=true]) { background:#eeede9; }
+.desktop-mode-summary { margin-left:auto; font-size:12px; color:#5b686b; white-space:nowrap; }
+.desktop-workspace-lock { display:flex; align-items:center; gap:6px; font-size:12px; color:#435b65; white-space:nowrap; }
+.desktop-workspace-lock input { accent-color:#27758d; }
+.app-shell[data-mode=storyboard]>.controlbar,.app-shell[data-mode=movie]>.controlbar,
+.app-shell[data-mode=storyboard]>.playback-timecode,.app-shell[data-mode=movie]>.playback-timecode { display:none; }
+.workspace[hidden] { display:none; }
+.app-shell>footer { flex-shrink:0; }
+.desktop-modebar button:focus-visible { outline:2px solid #2a859e;outline-offset:2px; }
+
+/* The editable textarea keeps native selection/IME; this foreground paints partial cue overflow. */
+.editor-panel.dialogue{position:relative;}
+.dialogue-color-overlay{position:absolute;z-index:2;top:42px;right:0;bottom:0;left:0;overflow:hidden;pointer-events:none;color:#873b2b;user-select:none;}
+.dialogue-color-overlay pre{margin:0;border:0;padding:0 18px;font:400 var(--editor-font)/1.55 "Yu Gothic UI",sans-serif;white-space:pre;tab-size:8;will-change:transform;}
+.dialogue textarea.dialogue-highlighted{color:transparent;-webkit-text-fill-color:transparent;caret-color:#873b2b;}
+.dialogue-overflow-chars{color:#1766d5;}

@@ -1,0 +1,177 @@
+.app-shell {
+  height: 100dvh;
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+html { -webkit-text-size-adjust: 100%; }
+button, select, summary, .board-text-edit, .desktop-modebar { touch-action: manipulation; }
+.web-menu-bar { display:flex; align-items:center; gap:3px; position:relative; flex:none; }
+.web-menu-bar :is(button,a) {
+  display:block; padding:6px 10px; border:0; border-radius:5px; font-weight:600;line-height:1.45;
+  font-size:13px; background:transparent; color:#244554; white-space:nowrap; cursor:pointer; text-align:left;
+}
+.web-menu-bar > button { background:#edf3f4; min-height:32px; }
+.web-menu-bar > button:nth-of-type(n+3) { font:20px/1 sans-serif; }
+.web-menu-bar :is(button,a):hover, .web-menu-bar button[aria-expanded=true] { background:#d3e5eb; }
+.web-menu {
+  position:absolute; top:calc(100% + 4px); left:0; z-index:110; min-width:min(335px,93vw);
+  max-width:94vw; max-height:calc(100dvh - 110px); overflow:auto; overscroll-behavior:contain;
+  background:#fff; border:1px solid #b7cdd3; border-radius:8px; padding:5px;
+  box-shadow:0 8px 30px #18334130;
+}
+.web-menu :is(button,a) {width:100%; min-height:38px; border-bottom:1px solid #edf2f4; text-overflow:ellipsis;overflow:hidden;}
+.desktop-modebar { gap:10px; padding-inline:10px; }
+.desktop-mode-tabs button { font-size:13px; white-space:nowrap; }
+.web-palette-tabs,.pencil-preference {display:none;}
+.movie-editor button[aria-pressed=true]:is(.web-palette-tabs button,.movie-timeline-toolbar button),
+.board-toolbar button[aria-pressed=true] { color:white; background:#266379; }
+.movie-timeline-scroll[data-hand=true] {touch-action:none; cursor:grab;}
+.movie-editor .movie-timeline-toolbar {gap:6px;}
+.movie-editor .movie-timeline-toolbar .movie-toolbar-group {gap:5px;}
+.movie-timeline-toolbar .movie-split-target {display:none;}
+.movie-timeline-toolbar .movie-frame-tools {order:1;}
+.movie-timeline-toolbar .movie-toolbar-group:nth-child(2) {order:2;}
+.web-preview {position:fixed; z-index:92; top:14%; right:3%; width:min(65vw,680px); height:min(48dvh,calc(36.56vw + 54px));box-shadow:0 6px 22px #102d4666; border:1px solid #63818a;}
+.web-preview header {touch-action:none;cursor:move;}
+.board-paper {min-width: min(640px,100%);}
+.board-paper td {overflow:hidden;}
+.board-paper th { overflow-wrap:anywhere; }
+.board-paper .board-column-actions {white-space:nowrap;}
+@media (max-width:1150px) {
+  .desktop-mode-tabs button {min-width:0;padding-inline:8px;}
+  .desktop-mode-summary {display:none;}
+}
+@media (max-width:880px) {
+  .desktop-modebar { gap:5px; padding-inline:5px;}
+  .desktop-mode-tabs {gap:1px;}
+  .desktop-mode-tabs button {font-size:12px; padding-inline:5px;}
+  .web-menu-bar > button {padding-inline:6px;}
+  .desktop-workspace-lock {font-size:11px;gap:2px;}
+}
+@media (max-width:700px) {
+  .desktop-modebar {flex-wrap:wrap;flex-basis:auto;}
+  .desktop-mode-tabs {order:3;flex-basis:100%;justify-content:center;}
+  .desktop-mode-tabs button {flex:1;}
+  .desktop-workspace-lock {white-space:normal;flex:1;}
+  .web-menu-bar > button {font-size:11px;}
+  .board-paper {min-width:580px;}
+}
+@media (pointer:coarse), (max-width:1200px), (max-height:760px) {
+  .app-shell>footer {display:none;}
+  .app-shell .controlbar {padding:5px 10px; min-height:46px; gap:12px;}
+  .app-shell .controlbar button {min-height:32px; white-space:nowrap;}
+  .app-shell .controlbar .summary {gap:6px;}
+  .app-shell .desktop-modebar button {min-height:34px;}
+  .app-shell .desktop-mode-tabs {height:auto;}
+  .movie-editor .movie-toolbar, .movie-editor .movie-camera-toolbar:not([hidden]), .movie-editor .movie-onion-controls, .movie-editor .movie-playback,
+  .movie-editor .movie-timeline-toolbar, .storyboard-mode .board-toolbar {
+    flex-wrap:nowrap; justify-content:flex-start; overflow-x:auto; overflow-y:hidden; padding:4px 6px; gap:6px;
+    white-space:nowrap; overscroll-behavior-x:contain; scrollbar-width:thin;
+  }
+  .movie-editor :is(.movie-toolbar,.movie-camera-toolbar,.movie-onion-controls,.movie-playback,.movie-timeline-toolbar) > *,
+  .storyboard-mode .board-toolbar > * {flex:none; max-width:none; }
+  .movie-editor .movie-timeline-toolbar > .movie-toolbar-group {flex:0 0 auto; flex-wrap:nowrap; max-width:none;}
+  .movie-editor .movie-timeline-toolbar > .movie-toolbar-group:first-child {display:contents;}
+  .movie-timeline-toolbar :is(strong,kbd), .movie-tool-hint, .movie-drawing-context,.movie-camera-target-info, .board-help, .board-tab-grip {display:none;}
+  .movie-timeline-toolbar .movie-frame-tools {order:0;}
+  .movie-editor .movie-timeline-toolbar .movie-toolbar-group:nth-child(2) {order:2;}
+  .movie-editor .movie-timeline-toolbar .movie-frame-tools {flex:none;}
+  .movie-timeline-toolbar .movie-shortcut-settings {order:5;}
+  .movie-timeline-toolbar .movie-shortcut-settings[open] > div {flex-wrap:nowrap;}
+  .movie-editor :is(.movie-toolbar,.movie-onion-controls,.movie-playback,.movie-camera-toolbar,.movie-timeline-toolbar) :is(button,label,select) {min-height:32px;font-size:12px;}
+  .movie-editor .movie-playback button {min-width:38px;}
+  .movie-editor .movie-timeline-resize {height:16px;flex-basis:16px;}
+  .movie-editor .movie-toolbar-group {gap:5px;}
+  .movie-editor .movie-main {min-height:148px;}
+  .web-palette-tabs {display:flex;gap:3px;}
+  .movie-editor .web-palette-tabs button {padding-inline:9px;}
+  .movie-editor[data-palette]:not([data-palette=tools]) [data-workspace-panel=tools][data-detached=false],
+  .movie-editor[data-palette]:not([data-palette=color]) [data-workspace-panel=color][data-detached=false],
+  .movie-editor[data-palette]:not([data-palette=shapes]) [data-workspace-panel=shapes][data-detached=false],
+  .movie-editor[data-palette]:not([data-palette=inspector]) [data-workspace-panel=inspector][data-detached=false] {display:none;}
+  .movie-editor .drawing-inline :is(.drawing-controls,.drawing-color-palette,.drawing-object-panel) {width:192px;}
+  .movie-editor .drawing-inline .drawing-tool-options {grid-template-columns:repeat(2,minmax(0,1fr));}
+  .movie-editor .drawing-inline .drawing-tool-options kbd {display:none;}
+  .movie-editor .drawing-inline .drawing-dialog .workspace-panel-body button {min-height:32px; font-size:11px; }
+  .movie-editor .drawing-inline .drawing-slider-label {grid-template-columns:1fr; gap:0;}
+  .movie-editor .drawing-inline .drawing-slider-label > span {font-size:11px;justify-content:space-between;}
+  .movie-editor input[type=range] {height:24px;}
+  .movie-editor .drawing-inline .drawing-dialog .drawing-header {display:none;}
+  .movie-editor .drawing-inline .drawing-view-info {min-height:18px;max-height:20px;padding:2px 6px;}
+  .drawing-view-info > span:first-child {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .movie-editor .movie-inspector {width:216px;flex-basis:216px;}
+  .board-column-actions {margin:0;}
+  .board-column-actions button {width:24px;height:30px; font-size:22px; background:#ffffff96;}
+  .board-paper th {font-size:11px;padding:3px 0;}
+  .board-toolbar .board-total {width:auto;}
+  .storyboard-mode .board-toolbar {flex:none;}
+  .board-text-edit>span, .board-duration-edit, .cut-row .add-line {opacity:.65;}
+  .app-shell .workspace { padding:18px 12px 28px; grid-template-columns:var(--scene-width) 8px 44px minmax(145px,var(--left-col)) 8px minmax(145px,var(--right-col)) 80px!important; }
+  .app-shell .cut-overlay {left:calc(12px + var(--scene-width) + 8px + 44px)!important;right:92px!important;}
+}
+@media (any-pointer:coarse) {
+  .pencil-preference {display:flex;align-items:center;gap:6px;font-size:12px;min-height:32px;}
+  .movie-editor .movie-trim-handle,.movie-editor .movie-boundary-handle,.movie-editor .movie-dialogue-trim {width:min(15px,26%);}
+  .movie-editor .movie-track-label button {min-width:24px;min-height:25px;}
+  .movie-editor .movie-timeline-scroll { -webkit-touch-callout:none; }
+  .movie-editor .workspace-panel-header button {min-height:26px;}
+  .app-shell :is(input[type=checkbox],input[type=radio]) {width:18px;height:18px;flex:none;}
+  .app-shell :is(input[type=text],input[type=number],.export-dialog select,.export-dialog textarea) {font-size:16px;}
+  .web-menu :is(button,a) {min-height:43px;}
+  .web-menu-bar,.movie-editor,.desktop-modebar,.board-paper th {user-select:none;-webkit-user-select:none;}
+  .app-shell :is(input,textarea) {-webkit-user-select:text;user-select:text;}
+}
+@media (max-height:630px) {
+  .movie-editor .movie-main {flex:none;height:230px;}
+  .app-shell .movie-editor {overflow-y:auto;}
+  .movie-editor .movie-timeline-panel {flex:none;}
+}
+@media (max-width:550px) {
+  .movie-editor .drawing-inline :is(.drawing-controls,.drawing-color-palette,.drawing-object-panel) {width:154px;}
+  .movie-editor .drawing-inline .drawing-dialog .workspace-panel-body button {font-size:10px;}
+  .movie-editor .drawing-inline .drawing-tool-options {grid-template-columns:1fr;}
+  .movie-editor .movie-inspector {width:168px;flex-basis:168px;}
+}
+
+.web-divider-add {font-size:17px; width:34px; height:30px; color:#235a68; border:1px solid #c7d5d3; border-radius:5px;}
+@media (pointer:coarse), (max-width:1200px), (max-height:760px) {
+  .app-shell .workspace {grid-template-columns:var(--scene-width) 8px 44px minmax(135px,var(--left-col)) 8px minmax(135px,var(--right-col)) 124px!important;}
+  .app-shell .cut-overlay {right:136px!important;}
+  .app-shell .cut-overlay-controls {right:-101px;}
+  .app-shell .scene-divider input[type=color] {width:19px;height:19px;left:0;top:0;opacity:1;pointer-events:auto;}
+  .app-shell .scene-divider .scene-label {padding-left:22px;padding-right:65px;}
+  .movie-editor .movie-timeline-toolbar .movie-toolbar-group:first-child > button:not(.add-exposure,.movie-split-cut,:first-of-type) {order:1;}
+  .movie-editor .movie-timeline-toolbar .movie-toolbar-group:first-child > .add-exposure {background:#235267;color:#fff;}
+  .movie-editor .movie-timeline-toolbar .movie-frame-tools .movie-shortcut-settings[open] {display:flex;align-items:center;}
+  .movie-editor .movie-timeline-toolbar .movie-frame-tools .movie-shortcut-settings[open] summary {color:#1b6682;}
+  .movie-editor .movie-timeline-toolbar .movie-frame-tools .movie-shortcut-settings[open] > div {display:flex;}
+  .board-paper th:first-child {min-width:50px;}
+  .board-text-edit > span {top:auto;bottom:3px;right:3px;}
+}
+
+.app-shell .workspace[data-text-only=true] {
+  --scene-width:0px!important;
+  grid-template-columns:0 0 44px minmax(102px,var(--left-col)) 8px minmax(102px,var(--right-col)) 124px!important;
+  padding-inline:12px;
+}
+.workspace[data-text-only=true] :is(.structure-panels,.scene-column-divider) {display:none;}
+.app-shell .workspace[data-text-only=true] .cut-overlay {left:56px!important;right:136px!important;}
+.app-shell .workspace[data-text-only=true] .cut-overlay-controls {right:-101px;}
+.app-shell .editor-panel:not(.scene-panel) textarea {overflow-x:auto;scrollbar-width:thin;}
+.app-shell .panel-head {align-items:center;}
+.app-shell .panel-head b {flex-shrink:0;white-space:nowrap;}
+@media (max-width:1000px) {
+  .app-shell .panel-head span {display:none;}
+  .app-shell .editor-panel:not(.scene-panel) textarea,.app-shell .dialogue-color-overlay pre {padding-inline:8px;}
+}
+@media (pointer:coarse), (max-width:1200px) {
+  .movie-editor .drawing-inline .drawing-dialog .drawing-swap {min-height:30px;}
+  .movie-editor .drawing-inline .drawing-slider-label {grid-template-columns:minmax(66px,1fr) minmax(0,1.3fr);}
+  .movie-editor .drawing-inline .drawing-slider-label>span {font-size:10px;}
+  .movie-editor .drawing-inline .drawing-slider-label input[type=range] {width:100%;}
+  .movie-editor .drawing-inline .drawing-slider-label:has([aria-label="手振れ補正"]) {grid-template-columns:minmax(75px,1fr) 1.2fr;}
+  .movie-editor .drawing-inline .drawing-slider-label:has([aria-label="ガウスぼけ"]) {grid-template-columns:minmax(75px,1fr) 1.2fr;}
+  .movie-editor .drawing-dialog .drawing-tool-options .drawing-tool-icon {width:14px;}
+  .movie-editor .drawing-inline .drawing-dialog .drawing-tool-options button {min-height:34px;}
+  .movie-editor .movie-toolbar,.movie-editor .movie-timeline-toolbar,.controlbar {background-image:linear-gradient(to left,#dae8eb 0px,transparent 16px);}
+}
